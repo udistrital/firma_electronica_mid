@@ -39,6 +39,7 @@ def test_configured_table_used_for_write_get_and_query(monkeypatch):
         "uuid_documento": "signature",
         "hash_sha256": "digest", "qr_url_segura": "https://example.test/qr",
         "activo": False, "pdfa": {"flavour": "2b"},
+        "nombre_estudiante": "Estudiante de prueba", "titulo_otorgado": "Ingeniería",
     }
     with patch("services.document_store._aws_client") as client:
         reference = put_firma_metadata(item)

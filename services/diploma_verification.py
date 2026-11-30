@@ -67,10 +67,11 @@ def _request_diploma(token, accept):
     if parsed.scheme not in ('http', 'https') or not parsed.netloc or parsed.query or parsed.fragment or parsed.username:
         raise VerificationError(503, 'Servicio de diplomas no configurado correctamente')
     endpoint = base.removesuffix('/v1') + '/v1/diplomas/verificacion/archivo'
+    headers = {'Accept': accept}
     try:
         # No seguir redirecciones: el token solo se entrega al destino configurado.
         response = requests.post(endpoint, json={'token': token},
-                                 headers={'Accept': accept},
+                                 headers=headers,
                                  timeout=(5, 45), allow_redirects=False)
     except requests.Timeout as exc:
         raise VerificationError(504, 'Diplomas no respondió a tiempo') from exc
@@ -98,7 +99,6 @@ def diploma_file(metadata, token):
 
 def diploma_presentation(metadata, token):
     """Comprueba original y convierte su primera página en una imagen irreversiblemente pixelada."""
-    import binascii
     import io
     import subprocess
     import tempfile
@@ -106,24 +106,8 @@ def diploma_presentation(metadata, token):
 
     from PIL import Image
 
-    response = _request_diploma(token, 'application/json')
-    try:
-        if response.status_code != 200:
-            status = response.status_code if response.status_code in (400, 403, 404, 409, 504) else 502
-            raise VerificationError(status, 'No fue posible recuperar los datos del diploma')
-        try:
-            result = response.json()
-            binary = base64.b64decode(result['file'], validate=True)
-            datos = result['metadatos']
-            nombre, titulo = datos['nombre_estudiante'], datos['titulo_otorgado']
-            if not isinstance(nombre, str) or not nombre.strip() or not isinstance(titulo, str) or not titulo.strip():
-                raise ValueError('Datos incompletos')
-        except (KeyError, ValueError, TypeError, binascii.Error) as exc:
-            raise VerificationError(502, 'Datos del diploma incompletos') from exc
-    finally:
-        response.close()
-    if not binary.startswith(b'%PDF-') or not verify_pdf_signature(metadata, binary):
-        raise VerificationError(409, 'El PDF almacenado no coincide con la firma electrónica')
+    binary, _filename = diploma_file(metadata, token)
+    nombre, titulo = diploma_public_metadata(metadata, binary)
     with tempfile.TemporaryDirectory(prefix='diploma-preview-') as folder:
         source = Path(folder) / 'original.pdf'
         target = Path(folder) / 'pixelado'
@@ -140,3 +124,30 @@ def diploma_presentation(metadata, token):
             raise VerificationError(502, 'No fue posible generar la vista del diploma') from exc
     return {'verificado': True, 'nombre_estudiante': nombre.strip(), 'titulo_otorgado': titulo.strip(),
             'imagen_pixelada': base64.b64encode(output.getvalue()).decode('ascii')}
+
+
+def diploma_public_metadata(metadata, binary):
+    """Dynamo es fuente principal; diplomas históricos usan solo texto del PDF ya verificado."""
+    import io
+    import re
+
+    from pypdf import PdfReader
+
+    nombre = metadata.get('nombre_estudiante')
+    titulo = metadata.get('titulo_otorgado')
+    if isinstance(nombre, str) and nombre.strip() and isinstance(titulo, str) and titulo.strip():
+        return nombre.strip(), titulo.strip()
+    try:
+        page = PdfReader(io.BytesIO(binary)).pages[0]
+        text = page.extract_text() or ''
+        # Marcadores de la plantilla institucional; nunca inferir nombres si no coincide.
+        matches = list(re.finditer(r'CONFIERE\s+EL\s+T[IÍ]TULO\s+DE\s*\n(?P<titulo>.+?)\n\s*A\s*\n(?P<nombre>.+?)\n\s*Con\s+C\.C\.\s*No\.', text, re.IGNORECASE | re.DOTALL))
+        if len(matches) != 1:
+            raise ValueError('Plantilla no reconocida')
+        nombre = ' '.join(matches[0]['nombre'].split())
+        titulo = ' '.join(matches[0]['titulo'].split())
+        if not nombre or not titulo or len(nombre) > 300 or len(titulo) > 500:
+            raise ValueError('Datos incompletos')
+        return nombre, titulo
+    except Exception as exc:
+        raise VerificationError(409, 'Diploma histórico sin metadatos de nombre y título disponibles') from exc

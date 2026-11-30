@@ -447,6 +447,12 @@ def postFirmaElectronicaV2(data):
                     "report_sha256": hashlib.sha256(_pdfa_report).hexdigest(),
                 },
             }
+            public_metadata = item.get("metadatos") or {}
+            if isinstance(public_metadata, dict):
+                for field in ("nombre_estudiante", "titulo_otorgado"):
+                    value = public_metadata.get(field)
+                    if isinstance(value, str) and value.strip():
+                        dynamo_item[field] = value.strip()
             dynamo_ref = put_firma_metadata(dynamo_item)
 
             response_array.append({
