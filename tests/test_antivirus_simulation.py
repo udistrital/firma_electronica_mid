@@ -21,7 +21,7 @@ pytestmark = pytest.mark.skipif(not os.getenv('ANTIVIRUS_SIMULATION_URL'),
 def test_manual_verification_with_real_http_scanner(monkeypatch, marker, status, archive):
     from routers.router import api_bp
 
-    monkeypatch.setenv('ESCANEAR_ARCHIVO_URL', os.environ['ANTIVIRUS_SIMULATION_URL'])
+    monkeypatch.setenv('ESCANEAR_ARCHIVO', os.environ['ANTIVIRUS_SIMULATION_URL'])
     monkeypatch.setenv('DIPLOMAS_DYNAMODB_FIRMA_TABLE', 'test-only')
     app = Flask('verification-http-simulation')
     app.register_blueprint(api_bp)

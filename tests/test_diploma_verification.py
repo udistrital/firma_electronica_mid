@@ -60,10 +60,15 @@ def diplomas_response(monkeypatch):
     return response
 
 
-def test_pdf_is_delegated_and_cryptographically_verified(metadata, diplomas_response):
+@pytest.mark.parametrize('base,path', [
+    ('https://diplomas.test/v1', '/v1/diplomas/verificacion/archivo'),
+    ('https://diplomas.test/diplomas_mid', '/diplomas_mid/v1/diplomas/verificacion/archivo'),
+])
+def test_pdf_is_delegated_and_cryptographically_verified(monkeypatch, metadata, diplomas_response, base, path):
+    monkeypatch.setenv('DIPLOMAS_MID_URL', base)
     with patch('services.diploma_verification.requests.post', return_value=diplomas_response) as post:
         assert diploma_file(metadata, 'signed-token') == (PDF, 'diploma.pdf')
-    post.assert_called_once_with('https://diplomas.test/v1/diplomas/verificacion/archivo',
+    post.assert_called_once_with('https://diplomas.test' + path,
                                 json={'token': 'signed-token'}, headers={'Accept': 'application/pdf'},
                                 timeout=(5, 45), allow_redirects=False)
     diplomas_response.close.assert_called_once()
@@ -158,9 +163,10 @@ def test_invalid_qr_never_reads_aws():
 
 
 @pytest.mark.parametrize('content,expected', [(PDF, True), (PDF + b'changed', False)])
-def test_manual_verification_preserves_contract_and_checks_rsa(monkeypatch, metadata, content, expected):
+@pytest.mark.parametrize('scanner_base', ['https://scanner.test', 'https://scanner.test/', 'https://scanner.test/v1/'])
+def test_manual_verification_preserves_contract_and_checks_rsa(monkeypatch, metadata, content, expected, scanner_base):
     monkeypatch.setenv('DIPLOMAS_DYNAMODB_FIRMA_TABLE', 'test-table')
-    monkeypatch.setenv('ESCANEAR_ARCHIVO_URL', 'https://scanner.test')
+    monkeypatch.setenv('ESCANEAR_ARCHIVO', scanner_base)
     scan = Mock(status_code=200)
     scan.json.return_value = {'statusCode': 200, 'body': '{"status":"clean"}'}
     encoded = base64.b64encode(content).decode('ascii')
@@ -171,12 +177,12 @@ def test_manual_verification_preserves_contract_and_checks_rsa(monkeypatch, meta
     assert response.status_code == 200
     assert response.get_json()['Data']['Verificacion']['fileEqual'] is expected
     assert response.get_json()['Data']['Virus']['archive'] == 'clean'
-    scanner.assert_called_once_with('https://scanner.test/verificar', json={'pdf_base64': encoded}, timeout=(5, 30))
+    scanner.assert_called_once_with('https://scanner.test/v1/verificar', json={'pdf_base64': encoded}, timeout=(5, 30))
     legacy.assert_not_called()
 
 
 def test_infected_file_does_not_verify_signature(monkeypatch):
-    monkeypatch.setenv('ESCANEAR_ARCHIVO_URL', 'https://scanner.test')
+    monkeypatch.setenv('ESCANEAR_ARCHIVO', 'https://scanner.test')
     scan = Mock(status_code=200)
     scan.json.return_value = {'status': 'infected'}
     with patch('controllers.verification.requests.post', return_value=scan), \
@@ -188,7 +194,7 @@ def test_infected_file_does_not_verify_signature(monkeypatch):
 
 
 def test_scanner_failure_is_not_reported_as_clean(monkeypatch):
-    monkeypatch.setenv('ESCANEAR_ARCHIVO_URL', 'https://scanner.test')
+    monkeypatch.setenv('ESCANEAR_ARCHIVO', 'https://scanner.test')
     with patch('controllers.verification.requests.post', return_value=Mock(status_code=500)):
         response = verify_manual([{'firma': IDENTIFIER, 'pdf_base64': base64.b64encode(PDF).decode()}], Mock())
     assert response.status_code == 502
@@ -219,7 +225,7 @@ def test_rsa_mismatch_is_rejected_even_when_sha256_matches(metadata):
 
 
 def test_missing_scanner_configuration_fails_closed(monkeypatch):
-    monkeypatch.delenv('ESCANEAR_ARCHIVO_URL', raising=False)
+    monkeypatch.delenv('ESCANEAR_ARCHIVO', raising=False)
     with patch('controllers.verification.requests.post') as scanner:
         response = verify_manual([{'firma': IDENTIFIER, 'pdf_base64': base64.b64encode(PDF).decode()}], Mock())
     assert response.status_code == 503

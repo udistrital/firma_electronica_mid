@@ -61,7 +61,7 @@ def _scan_pdf(encoded):
     if not endpoint:
         raise VerificationError(503, 'Servicio antivirus no configurado')
     try:
-        response = requests.post(endpoint + '/verificar', json={'pdf_base64': encoded}, timeout=(5, 30))
+        response = requests.post(endpoint.removesuffix('/v1') + '/v1/verificar', json={'pdf_base64': encoded}, timeout=(5, 30))
         if response.status_code != 200:
             raise VerificationError(502, 'Servicio antivirus no disponible')
         result = response.json()
