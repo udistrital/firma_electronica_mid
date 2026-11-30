@@ -1,10 +1,12 @@
 import base64
 import hashlib
-import io
 import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import Mock, patch
 
 import pytest
+import requests
 from flask import Flask
 
 from controllers.verification import resolve_diploma_qr, verify_manual
@@ -51,30 +53,62 @@ def test_mismatched_metadata_never_authorizes_document(metadata, payload, change
         assert error.value.status == 403
 
 
-def test_pdf_is_read_from_uuid_prefix_and_cryptographically_verified(monkeypatch, metadata):
-    monkeypatch.setenv('DIPLOMAS_S3_BUCKET', 'private-test')
-    body = io.BytesIO(PDF)
-    client = Mock()
-    client.list_objects_v2.return_value = {'Contents': [{'Key': f'diplomas/{IDENTIFIER}/diploma.pdf'}]}
-    client.get_object.return_value = {'Body': body}
-    with patch('services.diploma_verification._aws_client', return_value=client):
-        assert diploma_file(metadata) == (PDF, 'diploma.pdf')
-    assert body.closed
-    client.list_objects_v2.assert_called_once_with(Bucket='private-test', Prefix=f'diplomas/{IDENTIFIER}/', MaxKeys=2)
-    client.get_object.assert_called_once_with(Bucket='private-test', Key=f'diplomas/{IDENTIFIER}/diploma.pdf')
+@pytest.fixture
+def diplomas_response(monkeypatch):
+    monkeypatch.setenv('DIPLOMAS_MID_URL', 'https://diplomas.test/v1')
+    response = Mock(status_code=200, content=PDF, headers={'Content-Type': 'application/pdf'})
+    return response
+
+
+def test_pdf_is_delegated_and_cryptographically_verified(metadata, diplomas_response):
+    with patch('services.diploma_verification.requests.post', return_value=diplomas_response) as post:
+        assert diploma_file(metadata, 'signed-token') == (PDF, 'diploma.pdf')
+    post.assert_called_once_with('https://diplomas.test/v1/diplomas/verificacion/archivo',
+                                json={'token': 'signed-token'}, headers={'Accept': 'application/pdf'},
+                                timeout=(5, 45), allow_redirects=False)
+    diplomas_response.close.assert_called_once()
 
 
 @pytest.mark.parametrize('content,override', [(b'tampered', {}), (PDF, {'llaves': None})])
-def test_tampered_or_missing_signature_never_returns_pdf(monkeypatch, metadata, content, override):
-    monkeypatch.setenv('DIPLOMAS_S3_BUCKET', 'private-test')
+def test_tampered_or_missing_signature_never_returns_pdf(metadata, diplomas_response, content, override):
+    diplomas_response.content = content
     with Flask('verification').test_request_context(headers={'Accept': 'application/json'}), \
             patch('controllers.verification.diploma_metadata', return_value={**metadata, **override}), \
-            patch('services.diploma_verification._aws_client') as factory:
-        factory.return_value.list_objects_v2.return_value = {'Contents': [{'Key': f'diplomas/{IDENTIFIER}/diploma.pdf'}]}
-        factory.return_value.get_object.return_value = {'Body': io.BytesIO(content)}
+            patch('services.diploma_verification.requests.post', return_value=diplomas_response):
         response = resolve_diploma_qr({}, 'token', include_file=True)
     assert response.status_code in (409, 502)
     assert 'file' not in response.get_json().get('res', {})
+
+
+@pytest.mark.parametrize('status,expected', [(400, 400), (403, 403), (404, 404), (409, 409), (500, 502), (302, 502)])
+def test_diplomas_failure_does_not_return_pdf(metadata, diplomas_response, status, expected):
+    diplomas_response.status_code = status
+    with patch('services.diploma_verification.requests.post', return_value=diplomas_response), pytest.raises(VerificationError) as error:
+        diploma_file(metadata, 'token')
+    assert error.value.status == expected
+    diplomas_response.close.assert_called_once()
+
+
+@pytest.mark.parametrize('failure,expected', [(requests.Timeout(), 504), (requests.ConnectionError(), 502)])
+def test_diplomas_network_failure(metadata, diplomas_response, failure, expected):
+    with patch('services.diploma_verification.requests.post', side_effect=failure), pytest.raises(VerificationError) as error:
+        diploma_file(metadata, 'token')
+    assert error.value.status == expected
+
+
+def test_missing_diplomas_configuration_never_sends_token(monkeypatch, metadata):
+    monkeypatch.delenv('DIPLOMAS_MID_URL', raising=False)
+    with patch('services.diploma_verification.requests.post') as post, pytest.raises(VerificationError) as error:
+        diploma_file(metadata, 'token')
+    assert error.value.status == 503
+    post.assert_not_called()
+
+
+def test_diplomas_html_response_is_rejected(metadata, diplomas_response):
+    diplomas_response.headers = {'Content-Type': 'text/html'}
+    with patch('services.diploma_verification.requests.post', return_value=diplomas_response), pytest.raises(VerificationError) as error:
+        diploma_file(metadata, 'token')
+    assert error.value.status == 502
 
 
 @pytest.mark.parametrize('accept', ['application/json', 'application/pdf'])
@@ -103,6 +137,10 @@ def test_qr_route_validates_token_and_avoids_legacy_services(metadata, payload):
         response = browser.post('/api/v1/qr/resolve', json={'token': 'signed-token'})
     assert response.status_code == 200
     assert response.get_json()['res']['file_path'] == '/qr/file'
+    assert response.get_json()['res']['documento_id'] == '7'
+    assert response.get_json()['res']['uuid_documento'] == IDENTIFIER
+    assert response.get_json()['res']['repositorio_documental'] == 'diplomas'
+    assert response.get_json()['res']['hash_sha256'] == metadata['hash_sha256']
     validate.assert_called_once_with('signed-token')
     legacy.assert_not_called()
 
@@ -180,25 +218,43 @@ def test_rsa_mismatch_is_rejected_even_when_sha256_matches(metadata):
     assert verify_pdf_signature(metadata, PDF) is False
 
 
-@pytest.mark.parametrize('listing,status', [
-    ({'Contents': []}, 404),
-    ({'Contents': [{'Key': f'diplomas/{IDENTIFIER}/a.pdf'},
-                   {'Key': f'diplomas/{IDENTIFIER}/b.pdf'}]}, 409),
-    ({'IsTruncated': True, 'Contents': []}, 409),
-])
-def test_ambiguous_or_missing_pdf_is_not_downloaded(monkeypatch, metadata, listing, status):
-    monkeypatch.setenv('DIPLOMAS_S3_BUCKET', 'private-test')
-    with patch('services.diploma_verification._aws_client') as factory:
-        factory.return_value.list_objects_v2.return_value = listing
-        with pytest.raises(VerificationError) as error:
-            diploma_file(metadata)
-        assert error.value.status == status
-        factory.return_value.get_object.assert_not_called()
-
-
 def test_missing_scanner_configuration_fails_closed(monkeypatch):
     monkeypatch.delenv('ESCANEAR_ARCHIVO_URL', raising=False)
     with patch('controllers.verification.requests.post') as scanner:
         response = verify_manual([{'firma': IDENTIFIER, 'pdf_base64': base64.b64encode(PDF).decode()}], Mock())
     assert response.status_code == 503
     scanner.assert_not_called()
+
+
+def test_delegated_pdf_over_real_http(monkeypatch, metadata):
+    received = []
+
+    class DiplomasHandler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers['Content-Length']))
+            received.append((self.path, json.loads(body), self.headers.get('Accept')))
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/pdf')
+            self.send_header('Content-Length', str(len(PDF)))
+            self.end_headers()
+            self.wfile.write(PDF)
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), DiplomasHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    monkeypatch.setenv('DIPLOMAS_MID_URL', f'http://127.0.0.1:{server.server_port}')
+    try:
+        with Flask('delegated-pdf').test_request_context(headers={'Accept': 'application/pdf'}), \
+                patch('controllers.verification.diploma_metadata', return_value=metadata):
+            response = resolve_diploma_qr({}, 'signed-token', include_file=True)
+        assert response.status_code == 200
+        assert response.data == PDF
+        assert response.headers['Cache-Control'] == 'no-store'
+        assert received == [('/v1/diplomas/verificacion/archivo', {'token': 'signed-token'}, 'application/pdf')]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
