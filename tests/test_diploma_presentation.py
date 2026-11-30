@@ -18,17 +18,14 @@ def presentation_data(monkeypatch):
     monkeypatch.setenv('DIPLOMAS_MID_URL', 'https://diplomas.test/diplomas_mid')
     pdf = io.BytesIO()
     document = canvas.Canvas(pdf, pagesize=(720, 500))
-    document.drawString(40, 400, 'Diploma de prueba - Nombre del estudiante')
-    document.drawString(40, 350, 'Ingenieria Electronica')
+    for y, text in [(400, 'CONFIERE EL TITULO DE'), (370, 'Ingeniería Electrónica'), (340, 'A'), (310, 'Estudiante de prueba'), (280, 'Con C.C. No. 123')]:
+        document.drawString(40, y, text)
     document.save()
     binary = pdf.getvalue()
     signature = firmar(base64.b64encode(binary).decode('ascii'))
     metadata = {'hash_sha256': hashlib.sha256(binary).hexdigest(), 'llaves': json.dumps(signature['llaves']),
-                'firma_id': 'test-firma'}
-    payload = {'file': base64.b64encode(binary).decode('ascii'),
-               'metadatos': {'nombre_estudiante': 'Estudiante de prueba', 'titulo_otorgado': 'Ingeniería Electrónica'}}
-    response = Mock(status_code=200)
-    response.json.return_value = payload
+                'firma_id': 'test-firma', 'nombre_estudiante': 'Estudiante de prueba', 'titulo_otorgado': 'Ingeniería Electrónica'}
+    response = Mock(status_code=200, content=binary, headers={'Content-Type': 'application/pdf'})
     return metadata, response
 
 
@@ -50,7 +47,7 @@ def test_presentation_contains_only_pixelated_image_and_public_metadata(presenta
 
 def test_altered_pdf_never_generates_success_or_preview(presentation_data):
     metadata, response = presentation_data
-    response.json.return_value['file'] = base64.b64encode(b'%PDF-alterado').decode('ascii')
+    response.content = b'%PDF-alterado'
     with patch('services.diploma_verification.requests.post', return_value=response), \
             patch('subprocess.run') as renderer, pytest.raises(VerificationError) as error:
         diploma_presentation(metadata, 'token')
@@ -58,11 +55,12 @@ def test_altered_pdf_never_generates_success_or_preview(presentation_data):
     renderer.assert_not_called()
 
 
-def test_missing_degree_is_rejected(presentation_data):
-    metadata, response = presentation_data
-    response.json.return_value['metadatos']['titulo_otorgado'] = ''
-    with patch('services.diploma_verification.requests.post', return_value=response), pytest.raises(VerificationError):
-        diploma_presentation(metadata, 'token')
+def test_unrecognized_historical_document_fails_closed():
+    from services.diploma_verification import diploma_public_metadata
+
+    with pytest.raises(VerificationError) as error:
+        diploma_public_metadata({}, b'%PDF-invalid')
+    assert error.value.status == 409
 
 
 def test_public_route_never_returns_original_pdf(presentation_data):
@@ -92,3 +90,52 @@ def test_invalid_qr_never_downloads_or_renders_original():
         result = resolve_diploma_presentation({'token': 'invalid'})
     assert result.status_code == 400
     render.assert_not_called()
+
+
+def test_presentation_requires_no_bearer_for_metadata_lookup(presentation_data):
+    from routers.router import api_bp
+
+    metadata, response = presentation_data
+    app = Flask('diploma-authorization')
+    app.register_blueprint(api_bp)
+    with app.test_client() as browser, \
+            patch('services.qr_security.validate_qr_token', return_value={'repositorio_documental': 'diplomas'}), \
+            patch('controllers.verification.diploma_metadata', return_value=metadata), \
+            patch('services.diploma_verification.requests.post', return_value=response) as upstream:
+        result = browser.post('/api/v1/qr/diploma', json={'token': 'signed-token'},
+                              headers={'Authorization': 'Bearer test-gateway-token'})
+    assert result.status_code == 200
+    assert upstream.call_args.kwargs['headers'] == {'Accept': 'application/pdf'}
+    assert upstream.call_args.kwargs['json'] == {'token': 'signed-token'}
+
+
+def test_existing_diploma_uses_verified_pdf_when_dynamo_has_no_public_fields(presentation_data):
+    metadata, response = presentation_data
+    metadata.pop('nombre_estudiante')
+    metadata.pop('titulo_otorgado')
+    with patch('services.diploma_verification.requests.post', return_value=response):
+        result = diploma_presentation(metadata, 'token')
+    assert result['nombre_estudiante'] == 'Estudiante de prueba'
+    assert result['titulo_otorgado'] == 'Ingeniería Electrónica'
+    response.json.assert_not_called()
+
+
+def test_emission_saves_public_fields_in_existing_dynamo_record(monkeypatch, tmp_path):
+    from controllers import controllerFirma
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / 'documents').mkdir()
+    item = {'documento_id': 7, 'repositorio_documental': 'diplomas', 'nombre': 'Diploma',
+            'descripcion': 'Prueba', 'file': base64.b64encode(b'%PDF-test' * 200).decode(),
+            'metadatos': {'nombre_estudiante': 'Estudiante de prueba', 'titulo_otorgado': 'Ingeniería'},
+            'firmantes': [{'nombre': 'Firmante'}], 'representantes': []}
+    with patch.object(controllerFirma, 'ElectronicSign') as sign, \
+            patch.object(controllerFirma, 'build_qr_url', return_value='https://qr.test'), \
+            patch.object(controllerFirma, 'finalize_pdfa', return_value=(b'%PDF-final', b'report')), \
+            patch.object(controllerFirma, 'put_firma_metadata', return_value={}) as store:
+        sign.verificaEsPdf.return_value = True
+        result = controllerFirma.postFirmaElectronicaV2([item])
+    assert result.status_code == 200
+    saved = store.call_args.args[0]
+    assert saved['nombre_estudiante'] == 'Estudiante de prueba'
+    assert saved['titulo_otorgado'] == 'Ingeniería'

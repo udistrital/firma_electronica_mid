@@ -65,6 +65,10 @@ def put_firma_metadata(item):
         "hash_sha256": {"S": item.get("hash_sha256", "")},
         "qr_url_segura": {"S": item.get("qr_url_segura") or ""},
     }
+    for field in ('nombre_estudiante', 'titulo_otorgado'):
+        value = item.get(field)
+        if isinstance(value, str) and value.strip():
+            dynamodb_item[field] = {"S": value.strip()}
     if item.get("pdfa"):
         dynamodb_item["pdfa"] = {"S": json.dumps(item["pdfa"])}
 
