@@ -2,16 +2,17 @@
 import base64
 import hashlib
 import json
-from pathlib import PurePosixPath
+from urllib.parse import urlsplit
 from uuid import UUID
 
+import requests
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives.serialization import load_pem_public_key
 
-from conf.conf import _get_env
-from services.document_store import _aws_client, build_document_sk, get_firma_metadata
+from conf.conf import get_diplomas_mid_url
+from services.document_store import build_document_sk, get_firma_metadata
 
 
 class VerificationError(Exception):
@@ -60,28 +61,31 @@ def verify_pdf_signature(metadata, binary):
     return True
 
 
-def diploma_file(metadata):
-    bucket = _get_env('DIPLOMAS_S3_BUCKET')
-    if not bucket:
-        raise RuntimeError('DIPLOMAS_S3_BUCKET is required for diploma verification')
-    identifier = str(UUID(metadata['uuid_documento']))
-    prefix = f'diplomas/{identifier}/'
-    client = _aws_client('s3')
-    # La ruta de emisión lleva un nombre de archivo variable. Buscar solo ese UUID.
-    objects = client.list_objects_v2(Bucket=bucket, Prefix=prefix, MaxKeys=2)
-    candidates = [item['Key'] for item in objects.get('Contents', [])
-                  if item['Key'].startswith(prefix) and item['Key'].lower().endswith('.pdf')]
-    if objects.get('IsTruncated') or len(candidates) > 1:
-        raise VerificationError(409, 'Más de un archivo asociado al diploma')
-    if not candidates:
-        raise VerificationError(404, 'PDF original no encontrado')
-    response = client.get_object(Bucket=bucket, Key=candidates[0])
+def diploma_file(metadata, token):
+    """Diplomas autoriza el QR con Firma y recupera el original con su propio rol S3."""
+    base = get_diplomas_mid_url()
+    parsed = urlsplit(base)
+    if parsed.scheme not in ('http', 'https') or not parsed.netloc or parsed.query or parsed.fragment or parsed.username:
+        raise VerificationError(503, 'Servicio de diplomas no configurado correctamente')
+    endpoint = base.removesuffix('/v1') + '/v1/diplomas/verificacion/archivo'
     try:
-        binary = response['Body'].read()
+        # No seguir redirecciones: el token solo se entrega al destino configurado.
+        response = requests.post(endpoint, json={'token': token},
+                                 headers={'Accept': 'application/pdf'},
+                                 timeout=(5, 45), allow_redirects=False)
+    except requests.Timeout as exc:
+        raise VerificationError(504, 'Diplomas no respondió a tiempo') from exc
+    except requests.RequestException as exc:
+        raise VerificationError(502, 'No fue posible consultar Diplomas') from exc
+    try:
+        if response.status_code != 200:
+            status = response.status_code if response.status_code in (400, 403, 404, 409, 504) else 502
+            raise VerificationError(status, 'No fue posible recuperar el diploma original')
+        if response.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/pdf':
+            raise VerificationError(502, 'Diplomas devolvió un archivo inválido')
+        binary = response.content
+        if not binary.startswith(b'%PDF-') or not verify_pdf_signature(metadata, binary):
+            raise VerificationError(409, 'El PDF almacenado no coincide con la firma electrónica')
+        return binary, 'diploma.pdf'
     finally:
-        response['Body'].close()
-    if not verify_pdf_signature(metadata, binary):
-        raise VerificationError(409, 'El PDF almacenado no coincide con la firma electrónica')
-    filename = PurePosixPath(candidates[0]).name
-    filename = filename.replace('"', '').replace('\r', '').replace('\n', '')
-    return binary, filename
+        response.close()

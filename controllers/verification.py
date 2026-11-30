@@ -31,9 +31,13 @@ def resolve_diploma_qr(payload, token, include_file=False):
         if not include_file:
             return _json({'Status': '200', 'res': {
                 'firma_id': metadata['firma_id'], 'filename': 'diploma.pdf',
+                'repositorio_documental': 'diplomas',
+                'uuid_documento': metadata['uuid_documento'],
+                'documento_id': str(metadata['documento_id']),
+                'hash_sha256': metadata['hash_sha256'],
                 'token': token, 'file_path': '/qr/file',
             }})
-        binary, filename = diploma_file(metadata)
+        binary, filename = diploma_file(metadata, token)
         disposition = f'inline; filename="{filename}"'
         if request.accept_mimetypes.best_match(['application/pdf', 'application/json']) == 'application/pdf':
             return Response(binary, mimetype='application/pdf', headers={

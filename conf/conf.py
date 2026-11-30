@@ -36,6 +36,7 @@ AWS_ENDPOINT_URL = _get_env("AWS_ENDPOINT_URL")
 AWS_ACCESS_KEY_ID = _get_env("AWS_ACCESS_KEY_ID")
 AWS_SECRET_ACCESS_KEY = _get_env("AWS_SECRET_ACCESS_KEY")
 DIPLOMAS_DYNAMODB_FIRMA_TABLE = _get_env("DIPLOMAS_DYNAMODB_FIRMA_TABLE")
+DIPLOMAS_MID_URL = _get_env("DIPLOMAS_MID_URL")
 ENV = env
 
 if env == "dev":
@@ -141,3 +142,7 @@ def get_diplomas_dynamodb_firma_table():
             "DIPLOMAS_DYNAMODB_FIRMA_TABLE is required for diplomas DynamoDB operations"
         )
     return table_name
+
+
+def get_diplomas_mid_url():
+    return _get_env("DIPLOMAS_MID_URL").rstrip("/")
