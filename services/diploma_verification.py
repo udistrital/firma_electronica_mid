@@ -61,8 +61,7 @@ def verify_pdf_signature(metadata, binary):
     return True
 
 
-def diploma_file(metadata, token):
-    """Diplomas autoriza el QR con Firma y recupera el original con su propio rol S3."""
+def _request_diploma(token, accept):
     base = get_diplomas_mid_url()
     parsed = urlsplit(base)
     if parsed.scheme not in ('http', 'https') or not parsed.netloc or parsed.query or parsed.fragment or parsed.username:
@@ -71,12 +70,18 @@ def diploma_file(metadata, token):
     try:
         # No seguir redirecciones: el token solo se entrega al destino configurado.
         response = requests.post(endpoint, json={'token': token},
-                                 headers={'Accept': 'application/pdf'},
+                                 headers={'Accept': accept},
                                  timeout=(5, 45), allow_redirects=False)
     except requests.Timeout as exc:
         raise VerificationError(504, 'Diplomas no respondió a tiempo') from exc
     except requests.RequestException as exc:
         raise VerificationError(502, 'No fue posible consultar Diplomas') from exc
+    return response
+
+
+def diploma_file(metadata, token):
+    """Diplomas autoriza el QR con Firma y recupera el original con su propio rol S3."""
+    response = _request_diploma(token, 'application/pdf')
     try:
         if response.status_code != 200:
             status = response.status_code if response.status_code in (400, 403, 404, 409, 504) else 502
@@ -89,3 +94,49 @@ def diploma_file(metadata, token):
         return binary, 'diploma.pdf'
     finally:
         response.close()
+
+
+def diploma_presentation(metadata, token):
+    """Comprueba original y convierte su primera página en una imagen irreversiblemente pixelada."""
+    import binascii
+    import io
+    import subprocess
+    import tempfile
+    from pathlib import Path
+
+    from PIL import Image
+
+    response = _request_diploma(token, 'application/json')
+    try:
+        if response.status_code != 200:
+            status = response.status_code if response.status_code in (400, 403, 404, 409, 504) else 502
+            raise VerificationError(status, 'No fue posible recuperar los datos del diploma')
+        try:
+            result = response.json()
+            binary = base64.b64decode(result['file'], validate=True)
+            datos = result['metadatos']
+            nombre, titulo = datos['nombre_estudiante'], datos['titulo_otorgado']
+            if not isinstance(nombre, str) or not nombre.strip() or not isinstance(titulo, str) or not titulo.strip():
+                raise ValueError('Datos incompletos')
+        except (KeyError, ValueError, TypeError, binascii.Error) as exc:
+            raise VerificationError(502, 'Datos del diploma incompletos') from exc
+    finally:
+        response.close()
+    if not binary.startswith(b'%PDF-') or not verify_pdf_signature(metadata, binary):
+        raise VerificationError(409, 'El PDF almacenado no coincide con la firma electrónica')
+    with tempfile.TemporaryDirectory(prefix='diploma-preview-') as folder:
+        source = Path(folder) / 'original.pdf'
+        target = Path(folder) / 'pixelado'
+        source.write_bytes(binary)
+        try:
+            subprocess.run(['pdftoppm', '-f', '1', '-singlefile', '-scale-to', '72', '-png',
+                            str(source), str(target)], check=True, capture_output=True, timeout=20)
+            with Image.open(str(target) + '.png') as thumbnail:
+                # Solo se amplían los bloques; no se conserva una imagen de alta resolución.
+                enlarged = thumbnail.convert('RGB').resize((1080, round(1080 * thumbnail.height / thumbnail.width)), Image.Resampling.NEAREST)
+                output = io.BytesIO()
+                enlarged.save(output, format='PNG')
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise VerificationError(502, 'No fue posible generar la vista del diploma') from exc
+    return {'verificado': True, 'nombre_estudiante': nombre.strip(), 'titulo_otorgado': titulo.strip(),
+            'imagen_pixelada': base64.b64encode(output.getvalue()).decode('ascii')}

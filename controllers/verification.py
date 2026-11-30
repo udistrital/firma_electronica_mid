@@ -13,6 +13,7 @@ from services.diploma_verification import (
     VerificationError,
     diploma_file,
     diploma_metadata,
+    diploma_presentation,
     verify_pdf_signature,
 )
 from services.document_store import get_firma_metadata
@@ -124,3 +125,25 @@ def verify_manual(data, legacy_verify):
         logger.exception('Error al verificar documento')
         return _json({'Success': False, 'Status': 502, 'Data': None,
                       'Message': 'No fue posible verificar el documento'}, 502)
+
+
+def resolve_diploma_presentation(data):
+    from services.qr_security import validate_qr_token
+
+    try:
+        if not isinstance(data, dict) or not isinstance(data.get('token'), str) or not data['token'].strip():
+            raise VerificationError(400, 'Token QR requerido')
+        token = data['token']
+        try:
+            payload = validate_qr_token(token)
+        except ValueError as exc:
+            raise VerificationError(400, 'Token QR inválido') from exc
+        metadata = diploma_metadata(payload)
+        presentation = diploma_presentation(metadata, token)
+        presentation['firma_id'] = metadata['firma_id']
+        return _json({'Status': '200', 'res': presentation})
+    except VerificationError as error:
+        return _json({'Status': str(error.status), 'Error': str(error)}, error.status)
+    except Exception:
+        logger.exception('No fue posible verificar la presentación del diploma')
+        return _json({'Status': '502', 'Error': 'No fue posible verificar el diploma'}, 502)
