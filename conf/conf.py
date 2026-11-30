@@ -37,6 +37,7 @@ AWS_ACCESS_KEY_ID = _get_env("AWS_ACCESS_KEY_ID")
 AWS_SECRET_ACCESS_KEY = _get_env("AWS_SECRET_ACCESS_KEY")
 DIPLOMAS_DYNAMODB_FIRMA_TABLE = _get_env("DIPLOMAS_DYNAMODB_FIRMA_TABLE")
 DIPLOMAS_MID_URL = _get_env("DIPLOMAS_MID_URL")
+ESCANEAR_ARCHIVO_URL = _get_env("ESCANEAR_ARCHIVO_URL")
 ENV = env
 
 if env == "dev":
@@ -146,3 +147,7 @@ def get_diplomas_dynamodb_firma_table():
 
 def get_diplomas_mid_url():
     return _get_env("DIPLOMAS_MID_URL").rstrip("/")
+
+
+def get_escanear_archivo_url():
+    return _get_env("ESCANEAR_ARCHIVO_URL").rstrip("/")

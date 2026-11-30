@@ -8,7 +8,7 @@ from uuid import UUID
 import requests
 from flask import Response, request
 
-from conf.conf import _get_env
+from conf.conf import _get_env, get_escanear_archivo_url
 from services.diploma_verification import (
     VerificationError,
     diploma_file,
@@ -57,7 +57,7 @@ def resolve_diploma_qr(payload, token, include_file=False):
 
 
 def _scan_pdf(encoded):
-    endpoint = _get_env('ESCANEAR_ARCHIVO_URL').rstrip('/')
+    endpoint = get_escanear_archivo_url()
     if not endpoint:
         raise VerificationError(503, 'Servicio antivirus no configurado')
     try:
