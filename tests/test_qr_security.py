@@ -84,11 +84,11 @@ def test_resolve_secure_qr_redirects_to_client(mock_get):
     reset_secret_cache()
     token = build_qr_token(55, 777)
 
-    response = resolveSecureQr({"token": token})
+    response = resolveSecureQr({"id_verificacion": token})
 
     payload = json.loads(response.get_data(as_text=True))
     assert response.status_code == 200
-    assert payload["redirect"] == f"https://cliente.test/verificacion?token={token}"
+    assert payload["redirect"] == f"https://cliente.test/verificacion?id_verificacion={token}"
 
 
 @patch("controllers.controllerFirma.requests.get")
@@ -124,7 +124,7 @@ def test_resolve_secure_qr_file_returns_json_when_requested(mock_get):
 
     app = Flask(__name__)
     with app.test_request_context(headers={"Accept": "application/json, text/plain, */*"}):
-        response = resolveSecureQrFile({"token": token})
+        response = resolveSecureQrFile({"id_verificacion": token})
 
     payload = json.loads(response.get_data(as_text=True))
     assert response.status_code == 200
@@ -167,7 +167,7 @@ def test_resolve_secure_qr_file_returns_binary_pdf_when_json_not_requested(mock_
 
     app = Flask(__name__)
     with app.test_request_context(headers={"Accept": "application/pdf"}):
-        response = resolveSecureQrFile({"token": token})
+        response = resolveSecureQrFile({"id_verificacion": token})
 
     assert response.status_code == 200
     assert response.mimetype == "application/pdf"

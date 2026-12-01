@@ -36,7 +36,7 @@ def resolve_diploma_qr(payload, token, include_file=False):
                 'uuid_documento': metadata['uuid_documento'],
                 'documento_id': str(metadata['documento_id']),
                 'hash_sha256': metadata['hash_sha256'],
-                'token': token, 'file_path': '/qr/file',
+                'id_verificacion': token, 'file_path': '/qr/file',
             }})
         binary, filename = diploma_file(metadata, token)
         disposition = f'inline; filename="{filename}"'
@@ -46,7 +46,7 @@ def resolve_diploma_qr(payload, token, include_file=False):
                 'X-Content-Type-Options': 'nosniff',
             })
         return _json({'Status': '200', 'res': {
-            'token': token, 'filename': filename, 'mime_type': 'application/pdf',
+            'id_verificacion': token, 'filename': filename, 'mime_type': 'application/pdf',
             'encoding': 'base64', 'content_disposition': disposition,
             'file': base64.b64encode(binary).decode('ascii'),
         }})
@@ -131,13 +131,13 @@ def resolve_diploma_presentation(data):
     from services.qr_security import validate_qr_token
 
     try:
-        if not isinstance(data, dict) or not isinstance(data.get('token'), str) or not data['token'].strip():
-            raise VerificationError(400, 'Token QR requerido')
-        token = data['token']
+        if not isinstance(data, dict) or not isinstance(data.get('id_verificacion'), str) or not data['id_verificacion'].strip():
+            raise VerificationError(400, 'id_verificacion requerido')
+        token = data['id_verificacion']
         try:
             payload = validate_qr_token(token)
         except ValueError as exc:
-            raise VerificationError(400, 'Token QR inválido') from exc
+            raise VerificationError(400, 'Identificador QR inválido') from exc
         metadata = diploma_metadata(payload)
         presentation = diploma_presentation(metadata, token)
         presentation['firma_id'] = metadata['firma_id']

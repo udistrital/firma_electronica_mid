@@ -48,14 +48,15 @@ paths:
       responses:
         '200':
           description: Success
-      summary: Redirige al cliente de verificación a partir de un token QR firmado
+      summary: Redirige al cliente de verificación a partir de un identificador QR
+        cifrado firmado
       operationId: post_secure_qr_resource
       parameters:
       - name: payload
         required: true
         in: body
         schema:
-          $ref: '#/definitions/qr_token_request'
+          $ref: '#/definitions/qr_verification_request'
       tags:
       - v1
   /qr/diploma:
@@ -70,7 +71,7 @@ paths:
               type: string
               description: no-store
         '400':
-          description: Token ausente o inválido.
+          description: Identificador ausente o inválido.
           schema:
             $ref: '#/definitions/DiplomaPresentationError'
         '403':
@@ -105,16 +106,16 @@ paths:
         schema:
           type: object
           required:
-          - token
+          - id_verificacion
           properties:
-            token:
+            id_verificacion:
               type: string
               minLength: 1
       tags:
       - v1
       summary: Verificar diploma y obtener presentación pixelada con nombre y título
-      description: Autoriza únicamente mediante token QR. Verifica SHA-256 y RSA antes
-        de responder. No retorna PDF original ni llaves.
+      description: Autoriza únicamente mediante identificador QR cifrado. Verifica
+        SHA-256 y RSA antes de responder. No retorna PDF original ni llaves.
       security: []
       consumes:
       - application/json
@@ -144,14 +145,15 @@ paths:
       responses:
         '200':
           description: Success
-      summary: Retorna el archivo del documento validado a partir del token QR
+      summary: Retorna el archivo del documento validado a partir del identificador
+        QR cifrado
       operationId: post_secure_qr_file_resource
       parameters:
       - name: payload
         required: true
         in: body
         schema:
-          $ref: '#/definitions/qr_token_request'
+          $ref: '#/definitions/qr_verification_request'
       tags:
       - v1
   /qr/resolve:
@@ -159,15 +161,15 @@ paths:
       responses:
         '200':
           description: Success
-      summary: Resuelve un token QR validado y retorna datos del documento para el
-        cliente
+      summary: Resuelve un identificador QR cifrado validado y retorna datos del documento
+        para el cliente
       operationId: post_secure_qr_resolve_resource
       parameters:
       - name: payload
         required: true
         in: body
         schema:
-          $ref: '#/definitions/qr_token_request'
+          $ref: '#/definitions/qr_verification_request'
       tags:
       - v1
   /verificar_firma:
@@ -274,12 +276,13 @@ definitions:
         type: object
         description: Acepta string, lista u objeto para compatibilidad con consumidores
     type: object
-  qr_token_request:
+  qr_verification_request:
     required:
-    - token
+    - id_verificacion
     properties:
-      token:
+      id_verificacion:
         type: string
+        description: Identificador cifrado del QR; no es un Bearer de autenticación
     type: object
   upload_v2_request:
     properties:

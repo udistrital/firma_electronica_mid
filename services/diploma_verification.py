@@ -70,7 +70,7 @@ def _request_diploma(token, accept):
     headers = {'Accept': accept}
     try:
         # No seguir redirecciones: el token solo se entrega al destino configurado.
-        response = requests.post(endpoint, json={'token': token},
+        response = requests.post(endpoint, json={'id_verificacion': token},
                                  headers=headers,
                                  timeout=(5, 45), allow_redirects=False)
     except requests.Timeout as exc:
