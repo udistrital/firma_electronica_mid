@@ -69,7 +69,7 @@ def test_pdf_is_delegated_and_cryptographically_verified(monkeypatch, metadata, 
     with patch('services.diploma_verification.requests.post', return_value=diplomas_response) as post:
         assert diploma_file(metadata, 'signed-token') == (PDF, 'diploma.pdf')
     post.assert_called_once_with('https://diplomas.test' + path,
-                                json={'token': 'signed-token'}, headers={'Accept': 'application/pdf'},
+                                json={'id_verificacion': 'signed-token'}, headers={'Accept': 'application/pdf'},
                                 timeout=(5, 45), allow_redirects=False)
     diplomas_response.close.assert_called_once()
 
@@ -80,7 +80,7 @@ def test_tampered_or_missing_signature_never_returns_pdf(metadata, diplomas_resp
     with Flask('verification').test_request_context(headers={'Accept': 'application/json'}), \
             patch('controllers.verification.diploma_metadata', return_value={**metadata, **override}), \
             patch('services.diploma_verification.requests.post', return_value=diplomas_response):
-        response = resolve_diploma_qr({}, 'token', include_file=True)
+        response = resolve_diploma_qr({}, 'id_verificacion', include_file=True)
     assert response.status_code in (409, 502)
     assert 'file' not in response.get_json().get('res', {})
 
@@ -89,7 +89,7 @@ def test_tampered_or_missing_signature_never_returns_pdf(metadata, diplomas_resp
 def test_diplomas_failure_does_not_return_pdf(metadata, diplomas_response, status, expected):
     diplomas_response.status_code = status
     with patch('services.diploma_verification.requests.post', return_value=diplomas_response), pytest.raises(VerificationError) as error:
-        diploma_file(metadata, 'token')
+        diploma_file(metadata, 'id_verificacion')
     assert error.value.status == expected
     diplomas_response.close.assert_called_once()
 
@@ -97,14 +97,14 @@ def test_diplomas_failure_does_not_return_pdf(metadata, diplomas_response, statu
 @pytest.mark.parametrize('failure,expected', [(requests.Timeout(), 504), (requests.ConnectionError(), 502)])
 def test_diplomas_network_failure(metadata, diplomas_response, failure, expected):
     with patch('services.diploma_verification.requests.post', side_effect=failure), pytest.raises(VerificationError) as error:
-        diploma_file(metadata, 'token')
+        diploma_file(metadata, 'id_verificacion')
     assert error.value.status == expected
 
 
 def test_missing_diplomas_configuration_never_sends_token(monkeypatch, metadata):
     monkeypatch.delenv('DIPLOMAS_MID_URL', raising=False)
     with patch('services.diploma_verification.requests.post') as post, pytest.raises(VerificationError) as error:
-        diploma_file(metadata, 'token')
+        diploma_file(metadata, 'id_verificacion')
     assert error.value.status == 503
     post.assert_not_called()
 
@@ -112,7 +112,7 @@ def test_missing_diplomas_configuration_never_sends_token(monkeypatch, metadata)
 def test_diplomas_html_response_is_rejected(metadata, diplomas_response):
     diplomas_response.headers = {'Content-Type': 'text/html'}
     with patch('services.diploma_verification.requests.post', return_value=diplomas_response), pytest.raises(VerificationError) as error:
-        diploma_file(metadata, 'token')
+        diploma_file(metadata, 'id_verificacion')
     assert error.value.status == 502
 
 
@@ -121,7 +121,7 @@ def test_qr_file_preserves_client_contract(metadata, accept):
     with Flask('verification').test_request_context(headers={'Accept': accept}), \
             patch('controllers.verification.diploma_metadata', return_value=metadata), \
             patch('controllers.verification.diploma_file', return_value=(PDF, 'diploma.pdf')):
-        response = resolve_diploma_qr({}, 'token', include_file=True)
+        response = resolve_diploma_qr({}, 'id_verificacion', include_file=True)
     assert response.status_code == 200
     assert response.headers['Cache-Control'] == 'no-store'
     if accept == 'application/pdf':
@@ -139,7 +139,7 @@ def test_qr_route_validates_token_and_avoids_legacy_services(metadata, payload):
             patch('controllers.controllerFirma.validate_qr_token', return_value=payload) as validate, \
             patch('controllers.verification.diploma_metadata', return_value=metadata), \
             patch('controllers.controllerFirma.requests.get') as legacy:
-        response = browser.post('/api/v1/qr/resolve', json={'token': 'signed-token'})
+        response = browser.post('/api/v1/qr/resolve', json={'id_verificacion': 'signed-token'})
     assert response.status_code == 200
     assert response.get_json()['res']['file_path'] == '/qr/file'
     assert response.get_json()['res']['documento_id'] == '7'
@@ -157,7 +157,7 @@ def test_invalid_qr_never_reads_aws():
     with app.test_client() as browser, \
             patch('controllers.controllerFirma.validate_qr_token', side_effect=ValueError('Invalid QR token')), \
             patch('services.diploma_verification.get_firma_metadata') as lookup:
-        response = browser.post('/api/v1/qr/file', json={'token': 'tampered'})
+        response = browser.post('/api/v1/qr/file', json={'id_verificacion': 'tampered'})
     assert response.status_code == 400
     lookup.assert_not_called()
 
@@ -259,7 +259,7 @@ def test_delegated_pdf_over_real_http(monkeypatch, metadata):
         assert response.status_code == 200
         assert response.data == PDF
         assert response.headers['Cache-Control'] == 'no-store'
-        assert received == [('/v1/diplomas/verificacion/archivo', {'token': 'signed-token'}, 'application/pdf')]
+        assert received == [('/v1/diplomas/verificacion/archivo', {'id_verificacion': 'signed-token'}, 'application/pdf')]
     finally:
         server.shutdown()
         server.server_close()

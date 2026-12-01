@@ -32,7 +32,7 @@ def presentation_data(monkeypatch):
 def test_presentation_contains_only_pixelated_image_and_public_metadata(presentation_data):
     metadata, response = presentation_data
     with patch('services.diploma_verification.requests.post', return_value=response):
-        result = diploma_presentation(metadata, 'token')
+        result = diploma_presentation(metadata, 'id_verificacion')
     assert result['verificado'] is True
     assert result['nombre_estudiante'] == 'Estudiante de prueba'
     assert result['titulo_otorgado'] == 'Ingeniería Electrónica'
@@ -50,7 +50,7 @@ def test_altered_pdf_never_generates_success_or_preview(presentation_data):
     response.content = b'%PDF-alterado'
     with patch('services.diploma_verification.requests.post', return_value=response), \
             patch('subprocess.run') as renderer, pytest.raises(VerificationError) as error:
-        diploma_presentation(metadata, 'token')
+        diploma_presentation(metadata, 'id_verificacion')
     assert error.value.status == 409
     renderer.assert_not_called()
 
@@ -73,7 +73,7 @@ def test_public_route_never_returns_original_pdf(presentation_data):
             patch('services.qr_security.validate_qr_token', return_value={'repositorio_documental': 'diplomas'}), \
             patch('controllers.verification.diploma_metadata', return_value=metadata), \
             patch('services.diploma_verification.requests.post', return_value=response):
-        result = browser.post('/api/v1/qr/diploma', json={'token': 'signed-token'})
+        result = browser.post('/api/v1/qr/diploma', json={'id_verificacion': 'signed-token'})
     assert result.status_code == 200
     assert result.headers['Cache-Control'] == 'no-store'
     assert result.json['res']['firma_id'] == 'test-firma'
@@ -87,7 +87,7 @@ def test_invalid_qr_never_downloads_or_renders_original():
     with Flask('invalid').test_request_context(), \
             patch('services.qr_security.validate_qr_token', side_effect=ValueError('invalid')), \
             patch('controllers.verification.diploma_presentation') as render:
-        result = resolve_diploma_presentation({'token': 'invalid'})
+        result = resolve_diploma_presentation({'id_verificacion': 'invalid'})
     assert result.status_code == 400
     render.assert_not_called()
 
@@ -102,11 +102,11 @@ def test_presentation_requires_no_bearer_for_metadata_lookup(presentation_data):
             patch('services.qr_security.validate_qr_token', return_value={'repositorio_documental': 'diplomas'}), \
             patch('controllers.verification.diploma_metadata', return_value=metadata), \
             patch('services.diploma_verification.requests.post', return_value=response) as upstream:
-        result = browser.post('/api/v1/qr/diploma', json={'token': 'signed-token'},
+        result = browser.post('/api/v1/qr/diploma', json={'id_verificacion': 'signed-token'},
                               headers={'Authorization': 'Bearer test-gateway-token'})
     assert result.status_code == 200
     assert upstream.call_args.kwargs['headers'] == {'Accept': 'application/pdf'}
-    assert upstream.call_args.kwargs['json'] == {'token': 'signed-token'}
+    assert upstream.call_args.kwargs['json'] == {'id_verificacion': 'signed-token'}
 
 
 def test_existing_diploma_uses_verified_pdf_when_dynamo_has_no_public_fields(presentation_data):
@@ -114,7 +114,7 @@ def test_existing_diploma_uses_verified_pdf_when_dynamo_has_no_public_fields(pre
     metadata.pop('nombre_estudiante')
     metadata.pop('titulo_otorgado')
     with patch('services.diploma_verification.requests.post', return_value=response):
-        result = diploma_presentation(metadata, 'token')
+        result = diploma_presentation(metadata, 'id_verificacion')
     assert result['nombre_estudiante'] == 'Estudiante de prueba'
     assert result['titulo_otorgado'] == 'Ingeniería Electrónica'
     response.json.assert_not_called()

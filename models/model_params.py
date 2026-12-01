@@ -88,8 +88,8 @@ def define_parameters(api):
         ),
     })]
 
-    qr_token_model = api.model('qr_token_request', {
-        'token': fields.String(required=True),
+    qr_verification_model = api.model('qr_verification_request', {
+        'id_verificacion': fields.String(required=True, description='Identificador cifrado del QR; no es un Bearer de autenticación'),
     })
     
     return {k: v for k, v in vars().items() if not k.startswith('__')}

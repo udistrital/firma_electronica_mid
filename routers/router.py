@@ -122,7 +122,7 @@ class FirmaElectronicaV2MetadataResource(Resource):
 @ns_v1.route("/qr")
 class SecureQrResource(Resource):
 
-    @ns_v1.expect(model_params["qr_token_model"], validate=True)
+    @ns_v1.expect(model_params["qr_verification_model"], validate=True)
     @cross_origin(**api_cors_config)
     def post(self):
         """
@@ -134,7 +134,7 @@ class SecureQrResource(Resource):
 @ns_v1.route("/qr/resolve")
 class SecureQrResolveResource(Resource):
 
-    @ns_v1.expect(model_params["qr_token_model"], validate=True)
+    @ns_v1.expect(model_params["qr_verification_model"], validate=True)
     @cross_origin(**api_cors_config)
     def post(self):
         """
@@ -146,7 +146,7 @@ class SecureQrResolveResource(Resource):
 @ns_v1.route("/qr/file")
 class SecureQrFileResource(Resource):
 
-    @ns_v1.expect(model_params["qr_token_model"], validate=True)
+    @ns_v1.expect(model_params["qr_verification_model"], validate=True)
     @cross_origin(**api_cors_config)
     def post(self):
         """
@@ -183,7 +183,7 @@ def addRutas(app):
 
 @ns_v1.route("/qr/diploma")
 class SecureDiplomaPresentationResource(Resource):
-    @ns_v1.expect(model_params["qr_token_model"], validate=True)
+    @ns_v1.expect(model_params["qr_verification_model"], validate=True)
     @cross_origin(**api_cors_config)
     def post(self):
         from controllers.verification import resolve_diploma_presentation

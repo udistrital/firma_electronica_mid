@@ -28,15 +28,15 @@ from services.pdfa import finalize_pdfa
 from services.qr_security import build_qr_url, validate_qr_token
 
 
-def _get_qr_token(data):
+def _get_qr_id(data):
     if not isinstance(data, dict):
         raise ValueError("Invalid request body")
 
-    token = str(data.get("token", "")).strip()
-    if token == "":
-        raise ValueError("Field token is required")
+    token = data.get("id_verificacion")
+    if not isinstance(token, str) or not token.strip():
+        raise ValueError("Field id_verificacion is required")
 
-    return token
+    return token.strip()
 
 
 def _normalize_representantes(data):
@@ -779,7 +779,7 @@ def FirmaMultiple(data):
 
 def resolveSecureQr(data):
     try:
-        token = _get_qr_token(data)
+        token = _get_qr_id(data)
         validate_qr_token(token)
         front_base_url = get_qr_base_url()
         if not front_base_url:
@@ -790,7 +790,7 @@ def resolveSecureQr(data):
             )
         separator = "&" if "?" in front_base_url else "?"
         return Response(
-            json.dumps({'Status': '200', 'redirect': f"{front_base_url}{separator}token={token}"}),
+            json.dumps({'Status': '200', 'redirect': f"{front_base_url}{separator}id_verificacion={token}"}),
             status=200,
             mimetype='application/json'
         )
@@ -802,7 +802,7 @@ def resolveSecureQr(data):
 
 def resolveSecureQrData(data):
     try:
-        token = _get_qr_token(data)
+        token = _get_qr_id(data)
         payload = validate_qr_token(token)
         if payload.get("repositorio_documental") == "diplomas":
             from controllers.verification import resolve_diploma_qr
@@ -834,7 +834,7 @@ def resolveSecureQrData(data):
             "res": {
                 "firma_id": payload["firma_id"],
                 "filename": filename,
-                "token": token,
+                "id_verificacion": token,
                 "file_path": "/qr/file",
             }
         }
@@ -847,7 +847,7 @@ def resolveSecureQrData(data):
 
 def resolveSecureQrFile(data):
     try:
-        token = _get_qr_token(data)
+        token = _get_qr_id(data)
         payload = validate_qr_token(token)
         if payload.get("repositorio_documental") == "diplomas":
             from controllers.verification import resolve_diploma_qr
@@ -897,7 +897,7 @@ def resolveSecureQrFile(data):
         response_payload = {
             "Status": "200",
             "res": {
-                "token": token,
+                "id_verificacion": token,
                 "filename": filename,
                 "mime_type": mime_type,
                 "encoding": "base64",
