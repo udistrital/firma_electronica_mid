@@ -14,7 +14,6 @@ from flask import Response, request
 from conf.conf import (
     get_documentos_crud_url,
     get_gestor_documental_url,
-    get_qr_base_url,
 )
 from models.firma import firmar
 from models.firma_electronica import ElectronicSign
@@ -778,77 +777,49 @@ def FirmaMultiple(data):
 
 
 def resolveSecureQr(data):
-    try:
-        token = _get_qr_id(data)
-        validate_qr_token(token)
-        front_base_url = get_qr_base_url()
-        if not front_base_url:
-            return Response(
-                json.dumps({'Status':'404','Error':'QR client URL not configured'}),
-                status=404,
-                mimetype='application/json'
-            )
-        separator = "&" if "?" in front_base_url else "?"
-        return Response(
-            json.dumps({'Status': '200', 'redirect': f"{front_base_url}{separator}id_verificacion={token}"}),
-            status=200,
-            mimetype='application/json'
-        )
-    except ValueError as e:
-        return Response(json.dumps({'Status':'400','Error':str(e)}), status=400, mimetype='application/json')
-    except Exception as e:
-        return Response(json.dumps({'Status':'500','Error':str(e)}), status=500, mimetype='application/json')
-
-
-def resolveSecureQrData(data):
+    """Resuelve el QR y entrega su presentación; metadatos evita recursión con Diplomas."""
     try:
         token = _get_qr_id(data)
         payload = validate_qr_token(token)
+        metadata_only = data.get("solo_metadatos", False)
+        if not isinstance(metadata_only, bool):
+            raise ValueError("solo_metadatos debe ser booleano")
         if payload.get("repositorio_documental") == "diplomas":
-            from controllers.verification import resolve_diploma_qr
-            return resolve_diploma_qr(payload, token, include_file=False)
-        resFirma = requests.get(get_documentos_crud_url()+'firma_electronica/'+str(payload["firma_id"]))
-        if resFirma.status_code != 200:
-            return Response(json.dumps({'Status':'404','Error':'firma_electronica not found'}), status=404, mimetype='application/json')
-
-        responseGetFirma = json.loads(resFirma.content.decode('utf8').replace("'", '"'))
-        documento = responseGetFirma.get("DocumentoId", {})
-        if str(documento.get("Id", "")) != payload["documento_id"]:
-            return Response(json.dumps({'Status':'403','Error':'QR token/document mismatch'}), status=403, mimetype='application/json')
-
-        enlace = documento.get("Enlace", "")
-        if not enlace:
-            return Response(json.dumps({'Status':'404','Error':'signed document link not available'}), status=404, mimetype='application/json')
-
-        gestor_documento_url = get_gestor_documental_url().rstrip("/") + '/document/' + str(enlace)
-        resDocumento = requests.get(gestor_documento_url)
-        if resDocumento.status_code != 200:
-            return Response(json.dumps({'Status':'404','Error':'document not found in gestor_documental_mid'}), status=404, mimetype='application/json')
-
-        responseDocumento = json.loads(resDocumento.content.decode('utf8').replace("'", '"'))
-        file_content = responseDocumento.get("file:content", {})
-        filename = file_content.get("name") or responseDocumento.get("dc:title") or f"{enlace}.pdf"
-
-        response_payload = {
-            "Status": "200",
-            "res": {
-                "firma_id": payload["firma_id"],
-                "filename": filename,
-                "id_verificacion": token,
-                "file_path": "/qr/file",
-            }
-        }
-        return Response(json.dumps(response_payload), status=200, mimetype='application/json')
+            from controllers.verification import resolve_diploma_qr, resolve_diploma_presentation
+            if metadata_only:
+                return resolve_diploma_qr(payload, token)
+            response = resolve_diploma_presentation(data, payload=payload)
+            if response.status_code == 200:
+                result = response.get_json()
+                result["res"].update({
+                    "tipo": "diploma", "repositorio_documental": "diplomas",
+                    "id_verificacion": token,
+                })
+                response.set_data(json.dumps(result))
+            return response
+        if metadata_only:
+            raise ValueError("solo_metadatos solo aplica a diplomas")
+        response = resolveSecureQrFile(data, force_json=True, payload=payload)
+        response.headers["Cache-Control"] = "no-store"
+        if response.status_code == 200:
+            result = response.get_json()
+            result["res"].update({"tipo": "archivo", "firma_id": payload["firma_id"]})
+            response.set_data(json.dumps(result))
+        return response
     except ValueError as e:
-        return Response(json.dumps({'Status':'400','Error':str(e)}), status=400, mimetype='application/json')
-    except Exception as e:
-        return Response(json.dumps({'Status':'500','Error':str(e)}), status=500, mimetype='application/json')
+        return Response(json.dumps({'Status': '400', 'Error': str(e)}), status=400,
+                        mimetype='application/json', headers={'Cache-Control': 'no-store'})
+    except Exception:
+        logging.exception("No fue posible resolver el QR")
+        return Response(json.dumps({'Status': '500', 'Error': 'No fue posible resolver el QR'}),
+                        status=500, mimetype='application/json', headers={'Cache-Control': 'no-store'})
 
 
-def resolveSecureQrFile(data):
+def resolveSecureQrFile(data, force_json=False, *, payload=None):
     try:
         token = _get_qr_id(data)
-        payload = validate_qr_token(token)
+        if payload is None:
+            payload = validate_qr_token(token)
         if payload.get("repositorio_documental") == "diplomas":
             from controllers.verification import resolve_diploma_qr
             return resolve_diploma_qr(payload, token, include_file=True)
@@ -886,7 +857,7 @@ def resolveSecureQrFile(data):
         content_disposition = f'inline; filename="{filename}"'
 
         best_match = request.accept_mimetypes.best_match([mime_type, "application/json"])
-        if best_match == mime_type:
+        if not force_json and best_match == mime_type:
             return Response(
                 binary_file,
                 status=200,

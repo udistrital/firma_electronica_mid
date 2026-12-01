@@ -126,34 +126,10 @@ class SecureQrResource(Resource):
     @cross_origin(**api_cors_config)
     def post(self):
         """
-            Redirige al cliente de verificación a partir de un token QR firmado
+            Resuelve el QR y entrega presentación de diploma o archivo en una sola consulta
         """
         body = request.get_json()
         return controllerFirma.resolveSecureQr(body)
-
-@ns_v1.route("/qr/resolve")
-class SecureQrResolveResource(Resource):
-
-    @ns_v1.expect(model_params["qr_verification_model"], validate=True)
-    @cross_origin(**api_cors_config)
-    def post(self):
-        """
-            Resuelve un token QR validado y retorna datos del documento para el cliente
-        """
-        body = request.get_json()
-        return controllerFirma.resolveSecureQrData(body)
-
-@ns_v1.route("/qr/file")
-class SecureQrFileResource(Resource):
-
-    @ns_v1.expect(model_params["qr_verification_model"], validate=True)
-    @cross_origin(**api_cors_config)
-    def post(self):
-        """
-            Retorna el archivo del documento validado a partir del token QR
-        """
-        body = request.get_json()
-        return controllerFirma.resolveSecureQrFile(body)
 
 @ns_v1.route("/firma_multiple")
 class FirmaMultipleResource(Resource):
@@ -179,12 +155,3 @@ class FirmaMultipleResource(Resource):
 
 def addRutas(app):
     app.register_blueprint(api_bp)
-
-
-@ns_v1.route("/qr/diploma")
-class SecureDiplomaPresentationResource(Resource):
-    @ns_v1.expect(model_params["qr_verification_model"], validate=True)
-    @cross_origin(**api_cors_config)
-    def post(self):
-        from controllers.verification import resolve_diploma_presentation
-        return resolve_diploma_presentation(request.get_json())
