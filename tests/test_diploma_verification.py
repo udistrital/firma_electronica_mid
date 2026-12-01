@@ -138,16 +138,20 @@ def test_qr_route_validates_token_and_avoids_legacy_services(metadata, payload):
     with app.test_client() as browser, \
             patch('controllers.controllerFirma.validate_qr_token', return_value=payload) as validate, \
             patch('controllers.verification.diploma_metadata', return_value=metadata), \
-            patch('controllers.controllerFirma.requests.get') as legacy:
-        response = browser.post('/api/v1/qr/resolve', json={'id_verificacion': 'signed-token'})
+            patch('controllers.controllerFirma.requests.get') as legacy, \
+            patch('controllers.verification.diploma_presentation') as render, \
+            patch('controllers.verification.diploma_file') as download:
+        response = browser.post('/api/v1/qr', json={'id_verificacion': 'signed-token', 'solo_metadatos': True})
     assert response.status_code == 200
-    assert response.get_json()['res']['file_path'] == '/qr/file'
+    assert 'file_path' not in response.get_json()['res']
     assert response.get_json()['res']['documento_id'] == '7'
     assert response.get_json()['res']['uuid_documento'] == IDENTIFIER
     assert response.get_json()['res']['repositorio_documental'] == 'diplomas'
     assert response.get_json()['res']['hash_sha256'] == metadata['hash_sha256']
     validate.assert_called_once_with('signed-token')
     legacy.assert_not_called()
+    render.assert_not_called()
+    download.assert_not_called()
 
 
 def test_invalid_qr_never_reads_aws():
@@ -157,7 +161,7 @@ def test_invalid_qr_never_reads_aws():
     with app.test_client() as browser, \
             patch('controllers.controllerFirma.validate_qr_token', side_effect=ValueError('Invalid QR token')), \
             patch('services.diploma_verification.get_firma_metadata') as lookup:
-        response = browser.post('/api/v1/qr/file', json={'id_verificacion': 'tampered'})
+        response = browser.post('/api/v1/qr', json={'id_verificacion': 'tampered'})
     assert response.status_code == 400
     lookup.assert_not_called()
 

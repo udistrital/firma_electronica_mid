@@ -10,7 +10,7 @@ from services.qr_security import build_qr_url, validate_qr_token
 from services.secret_manager import reset_secret_cache
 
 
-@pytest.mark.parametrize('path', ['qr', 'qr/resolve', 'qr/file', 'qr/diploma'])
+@pytest.mark.parametrize('path', ['qr'])
 def test_qr_endpoints_require_verification_id_instead_of_auth_token(path):
     from routers.router import api_bp
 
@@ -52,3 +52,42 @@ def test_static_swagger_has_no_token_field_in_qr_bodies():
         assert 'id_verificacion' in schema['properties']
         assert 'token' not in schema['properties']
         assert 'id_verificacion' in schema['required']
+
+
+def test_qr_has_single_route_and_no_explicit_options_in_swagger():
+    import yaml
+    from routers.router import api_bp
+
+    root = Path(__file__).resolve().parents[1]
+    json_spec = json.loads((root / 'swagger/swagger.json').read_text())
+    yaml_spec = yaml.safe_load((root / 'swagger/swagger.yml').read_text())
+    assert json_spec == yaml_spec
+    for spec in (json_spec, yaml_spec):
+        assert [p for p in spec['paths'] if p.startswith('/qr')] == ['/qr']
+        assert all('options' not in ops for ops in spec['paths'].values())
+    app = Flask('single-qr-route')
+    app.register_blueprint(api_bp)
+    routes = [rule.rule for rule in app.url_map.iter_rules() if '/qr' in rule.rule]
+    assert routes == ['/api/v1/qr']
+    with app.test_client() as browser:
+        for old in ['resolve', 'file', 'diploma']:
+            assert browser.post('/api/v1/qr/' + old, json={'id_verificacion': 'x'}).status_code == 404
+        # Runtime CORS preflight remains available, independent of Swagger operations.
+        assert browser.options('/api/v1/qr').status_code == 200
+
+
+@pytest.mark.parametrize('body', [
+    {'id_verificacion': 'valid', 'solo_metadatos': 'true'},
+    {'id_verificacion': 'valid', 'solo_metadatos': True},
+])
+def test_metadata_mode_rejects_invalid_type_or_other_repository(body):
+    from routers.router import api_bp
+
+    app = Flask('qr-metadata-mode')
+    app.register_blueprint(api_bp)
+    with app.test_client() as browser, \
+            patch('controllers.controllerFirma.validate_qr_token', return_value={'firma_id': '7', 'documento_id': '9'}), \
+            patch('controllers.controllerFirma.requests.get') as upstream:
+        response = browser.post('/api/v1/qr', json=body)
+    assert response.status_code == 400
+    upstream.assert_not_called()

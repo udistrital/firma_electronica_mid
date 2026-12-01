@@ -36,7 +36,7 @@ def resolve_diploma_qr(payload, token, include_file=False):
                 'uuid_documento': metadata['uuid_documento'],
                 'documento_id': str(metadata['documento_id']),
                 'hash_sha256': metadata['hash_sha256'],
-                'id_verificacion': token, 'file_path': '/qr/file',
+                'id_verificacion': token,
             }})
         binary, filename = diploma_file(metadata, token)
         disposition = f'inline; filename="{filename}"'
@@ -127,7 +127,7 @@ def verify_manual(data, legacy_verify):
                       'Message': 'No fue posible verificar el documento'}, 502)
 
 
-def resolve_diploma_presentation(data):
+def resolve_diploma_presentation(data, *, payload=None):
     from services.qr_security import validate_qr_token
 
     try:
@@ -135,7 +135,8 @@ def resolve_diploma_presentation(data):
             raise VerificationError(400, 'id_verificacion requerido')
         token = data['id_verificacion']
         try:
-            payload = validate_qr_token(token)
+            if payload is None:
+                payload = validate_qr_token(token)
         except ValueError as exc:
             raise VerificationError(400, 'Identificador QR inválido') from exc
         metadata = diploma_metadata(payload)

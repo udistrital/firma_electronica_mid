@@ -89,6 +89,7 @@ def define_parameters(api):
     })]
 
     qr_verification_model = api.model('qr_verification_request', {
+        'solo_metadatos': fields.Boolean(default=False, description='Uso interno de Diplomas: autoriza metadatos sin descargar ni renderizar el PDF'),
         'id_verificacion': fields.String(required=True, description='Identificador cifrado del QR; no es un Bearer de autenticación'),
     })
     

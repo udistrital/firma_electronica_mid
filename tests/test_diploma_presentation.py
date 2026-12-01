@@ -70,10 +70,10 @@ def test_public_route_never_returns_original_pdf(presentation_data):
     app = Flask('diploma-presentation')
     app.register_blueprint(api_bp)
     with app.test_client() as browser, \
-            patch('services.qr_security.validate_qr_token', return_value={'repositorio_documental': 'diplomas'}), \
+            patch('controllers.controllerFirma.validate_qr_token', return_value={'repositorio_documental': 'diplomas'}), \
             patch('controllers.verification.diploma_metadata', return_value=metadata), \
             patch('services.diploma_verification.requests.post', return_value=response):
-        result = browser.post('/api/v1/qr/diploma', json={'id_verificacion': 'signed-token'})
+        result = browser.post('/api/v1/qr', json={'id_verificacion': 'signed-token'})
     assert result.status_code == 200
     assert result.headers['Cache-Control'] == 'no-store'
     assert result.json['res']['firma_id'] == 'test-firma'
@@ -99,10 +99,10 @@ def test_presentation_requires_no_bearer_for_metadata_lookup(presentation_data):
     app = Flask('diploma-authorization')
     app.register_blueprint(api_bp)
     with app.test_client() as browser, \
-            patch('services.qr_security.validate_qr_token', return_value={'repositorio_documental': 'diplomas'}), \
+            patch('controllers.controllerFirma.validate_qr_token', return_value={'repositorio_documental': 'diplomas'}), \
             patch('controllers.verification.diploma_metadata', return_value=metadata), \
             patch('services.diploma_verification.requests.post', return_value=response) as upstream:
-        result = browser.post('/api/v1/qr/diploma', json={'id_verificacion': 'signed-token'},
+        result = browser.post('/api/v1/qr', json={'id_verificacion': 'signed-token'},
                               headers={'Authorization': 'Bearer test-gateway-token'})
     assert result.status_code == 200
     assert upstream.call_args.kwargs['headers'] == {'Accept': 'application/pdf'}
