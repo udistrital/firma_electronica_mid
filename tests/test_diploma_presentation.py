@@ -40,7 +40,7 @@ def test_presentation_contains_only_pixelated_image_and_public_metadata(presenta
     with Image.open(io.BytesIO(base64.b64decode(result['imagen_pixelada']))) as image:
         assert image.format == 'PNG'
         assert image.width == 1080
-        # Neighboring pixels repeat because the source was rendered at just 72 pixels.
+        # The preview keeps pixel blocks while retaining the institutional heading.
         assert image.getpixel((0, 0)) == image.getpixel((1, 0))
     response.close.assert_called_once()
 
