@@ -40,8 +40,17 @@ def test_presentation_contains_only_pixelated_image_and_public_metadata(presenta
     with Image.open(io.BytesIO(base64.b64decode(result['imagen_pixelada']))) as image:
         assert image.format == 'PNG'
         assert image.width == 1080
+        assert image.mode == 'RGB'
         # The preview keeps pixel blocks while retaining the institutional heading.
         assert image.getpixel((0, 0)) == image.getpixel((1, 0))
+        # This fixture contains black text only: red pixels must be the burned-in notice.
+        # Checking the decoded PNG proves the watermark travels inside the Base64.
+        pixels = image.tobytes()
+        notice_rows = [offset // (image.width * 3) for offset in range(0, len(pixels), 3)
+                       if pixels[offset] - pixels[offset + 1] > 20 and pixels[offset] - pixels[offset + 2] > 20]
+        assert len(notice_rows) > 1000
+        assert min(notice_rows) > image.height * .2
+        assert max(notice_rows) > image.height * .8
     response.close.assert_called_once()
 
 

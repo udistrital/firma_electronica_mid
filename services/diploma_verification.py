@@ -113,17 +113,38 @@ def diploma_presentation(metadata, token):
         target = Path(folder) / 'pixelado'
         source.write_bytes(binary)
         try:
-            subprocess.run(['pdftoppm', '-f', '1', '-singlefile', '-scale-to', '540', '-png',
+            subprocess.run(['pdftoppm', '-f', '1', '-singlefile', '-scale-to', '240', '-png',
                             str(source), str(target)], check=True, capture_output=True, timeout=20)
             with Image.open(str(target) + '.png') as thumbnail:
-                # Pixelado suave: conserva el escudo y el encabezado reconocibles.
+                # Degradar el detalle antes de codificar: el Base64 contiene solo esta vista pixelada.
                 enlarged = thumbnail.convert('RGB').resize((1080, round(1080 * thumbnail.height / thumbnail.width)), Image.Resampling.NEAREST)
+                enlarged = _watermark_diploma_preview(enlarged)
                 output = io.BytesIO()
                 enlarged.save(output, format='PNG')
         except (OSError, subprocess.SubprocessError) as exc:
             raise VerificationError(502, 'No fue posible generar la vista del diploma') from exc
     return {'verificado': True, 'nombre_estudiante': nombre.strip(), 'titulo_otorgado': titulo.strip(),
             'imagen_pixelada': base64.b64encode(output.getvalue()).decode('ascii')}
+
+
+def _watermark_diploma_preview(image):
+    """Incorpora el aviso a los píxeles, sin depender de estilos del cliente ni fuentes externas."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    text = 'VISTA DE VERIFICACIÓN · SIN VALIDEZ COMO DIPLOMA'
+    font = ImageFont.load_default()
+    bounds = ImageDraw.Draw(image).textbbox((0, 0), text, font=font)
+    mask = Image.new('L', (bounds[2] - bounds[0] + 8, bounds[3] - bounds[1] + 8), 0)
+    ImageDraw.Draw(mask).text((4 - bounds[0], 4 - bounds[1]), text, font=font, fill=120)
+    width = round(image.width * .9)
+    mask = mask.resize((width, round(width * mask.height / mask.width)), Image.Resampling.LANCZOS)
+    mask = mask.rotate(18, expand=True, resample=Image.Resampling.BICUBIC)
+    stamp = Image.new('RGB', mask.size, (157, 36, 36))
+    # Dejar el encabezado visible; marcar datos y firmas en la propia imagen descargable.
+    for center in (.58, .86):
+        position = ((image.width - mask.width) // 2, round(image.height * center - mask.height / 2))
+        image.paste(stamp, position, mask)
+    return image
 
 
 def diploma_public_metadata(metadata, binary):
