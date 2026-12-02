@@ -113,10 +113,10 @@ def diploma_presentation(metadata, token):
         target = Path(folder) / 'pixelado'
         source.write_bytes(binary)
         try:
-            subprocess.run(['pdftoppm', '-f', '1', '-singlefile', '-scale-to', '72', '-png',
+            subprocess.run(['pdftoppm', '-f', '1', '-singlefile', '-scale-to', '540', '-png',
                             str(source), str(target)], check=True, capture_output=True, timeout=20)
             with Image.open(str(target) + '.png') as thumbnail:
-                # Solo se amplían los bloques; no se conserva una imagen de alta resolución.
+                # Pixelado suave: conserva el escudo y el encabezado reconocibles.
                 enlarged = thumbnail.convert('RGB').resize((1080, round(1080 * thumbnail.height / thumbnail.width)), Image.Resampling.NEAREST)
                 output = io.BytesIO()
                 enlarged.save(output, format='PNG')
