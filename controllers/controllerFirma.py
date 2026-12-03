@@ -1,25 +1,41 @@
-import logging, json, requests, os, base64
-from cryptography.hazmat.primitives.serialization import load_pem_public_key
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import padding
-from flask import Response, request
-from models.firma import firmar
-from models.firma_electronica import ElectronicSign
-from services.qr_security import build_qr_url, validate_qr_token
-from services.document_store import calculate_base64_sha256, get_firma_metadata, put_firma_metadata, utc_now_iso
-from conf.conf import get_documentos_crud_url, get_gestor_documental_url, get_qr_base_url
+import base64
+import hashlib
+import json
+import logging
+import os
 import uuid
 
+import requests
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import padding
+from cryptography.hazmat.primitives.serialization import load_pem_public_key
+from flask import Response, request
 
-def _get_qr_token(data):
+from conf.conf import (
+    get_documentos_crud_url,
+    get_gestor_documental_url,
+)
+from models.firma import firmar
+from models.firma_electronica import ElectronicSign
+from services.document_store import (
+    calculate_base64_sha256,
+    get_firma_metadata,
+    put_firma_metadata,
+    utc_now_iso,
+)
+from services.pdfa import finalize_pdfa
+from services.qr_security import build_qr_url, validate_qr_token
+
+
+def _get_qr_id(data):
     if not isinstance(data, dict):
         raise ValueError("Invalid request body")
 
-    token = str(data.get("token", "")).strip()
-    if token == "":
-        raise ValueError("Field token is required")
+    token = data.get("id_verificacion")
+    if not isinstance(token, str) or not token.strip():
+        raise ValueError("Field id_verificacion is required")
 
-    return token
+    return token.strip()
 
 
 def _normalize_representantes(data):
@@ -362,8 +378,9 @@ def postFirmaElectronicaV2(data):
             repositorio_documental = "diplomas"
 
             nombreGenerado = uuid.uuid4()
-            firma_id = str(uuid.uuid4())
             uuid_documento = str(uuid.uuid4())
+            # Una identidad para el PDF, la firma y su partición de metadata.
+            firma_id = uuid_documento
             documento_id = _get_documento_id(item)
             archivoAFirmar = f"./documents/{nombreGenerado}ToSign.pdf"
             archivoFirma = f"./documents/{nombreGenerado}signature.pdf"
@@ -403,7 +420,9 @@ def postFirmaElectronicaV2(data):
                 "solo_qr": True,
             }
             electronicSign.estamparFirmaElectronica(datos, archivoAFirmar, archivoFirma, archivoFirmado)
-            docFirmadoBase64 = str(electronicSign.docFirmadoBase64(archivoFirmado))
+            # Last visual change precedes PDF/A validation, RSA and SHA-256.
+            final_pdf, _pdfa_report = finalize_pdfa(archivoFirmado)
+            docFirmadoBase64 = base64.b64encode(final_pdf).decode("ascii")
             firma_electronica = firmar(docFirmadoBase64)
             hash_sha256 = calculate_base64_sha256(docFirmadoBase64)
             jsonFirmantes = _build_storage_signature_payload(item["firmantes"], item["representantes"])
@@ -421,7 +440,18 @@ def postFirmaElectronicaV2(data):
                 "uuid_documento": uuid_documento,
                 "hash_sha256": hash_sha256,
                 "qr_url_segura": qr_url,
+                "pdfa": {
+                    "flavour": "2b",
+                    "validator": "veraPDF",
+                    "report_sha256": hashlib.sha256(_pdfa_report).hexdigest(),
+                },
             }
+            public_metadata = item.get("metadatos") or {}
+            if isinstance(public_metadata, dict):
+                for field in ("nombre_estudiante", "titulo_otorgado"):
+                    value = public_metadata.get(field)
+                    if isinstance(value, str) and value.strip():
+                        dynamo_item[field] = value.strip()
             dynamo_ref = put_firma_metadata(dynamo_item)
 
             response_array.append({
@@ -454,11 +484,38 @@ def postFirmaElectronicaV2(data):
                 pass
 
 
+def getMetadatosReporteDiplomas(data):
+    """Consulta interna de enlaces QR por UUID para Diplomas."""
+    from services.document_store import get_firmas_metadata_por_uuid
+
+    authorization = request.headers.get("Authorization", "")
+    if not authorization.startswith("Bearer ") or not authorization[7:].strip():
+        return Response(json.dumps({"Error": "Authorization Bearer requerido"}), status=401, mimetype="application/json")
+    if not isinstance(data, dict):
+        return Response(json.dumps({"Error": "Cuerpo JSON inválido"}), status=400, mimetype="application/json")
+    try:
+        firmas = get_firmas_metadata_por_uuid(data.get("uuid_documentos"))
+        return Response(json.dumps({"firmas": firmas}), status=200, mimetype="application/json")
+    except ValueError as error:
+        status = 409 if str(error).startswith("múltiples firmas") else 400
+        return Response(json.dumps({"Error": str(error)}), status=status, mimetype="application/json")
+    except Exception:
+        logging.getLogger(__name__).exception("Error al consultar metadatos para reporte de diplomas")
+        return Response(json.dumps({"Error": "No fue posible consultar metadatos del reporte"}), status=500, mimetype="application/json")
+
+
 def getFirmaElectronicaV2(firma_id, sk=None):
     try:
         item = get_firma_metadata(firma_id, sk)
         if not item:
             return Response(json.dumps({'Status':'404','Error':'firma_electronica not found'}), status=404, mimetype='application/json')
+        # Historical records remain untouched; private keys never leave this API.
+        item = dict(item)
+        keys = item.get("llaves")
+        if keys:
+            keys = json.loads(keys) if isinstance(keys, str) else dict(keys)
+            keys.pop("llave_privada", None)
+            item["llaves"] = json.dumps(keys) if isinstance(item["llaves"], str) else keys
         return Response(json.dumps(item), status=200, mimetype='application/json')
     except Exception as e:
         logging.error("type error: " + str(e))
@@ -720,74 +777,52 @@ def FirmaMultiple(data):
 
 
 def resolveSecureQr(data):
+    """Resuelve el QR y entrega su presentación; metadatos evita recursión con Diplomas."""
     try:
-        token = _get_qr_token(data)
-        validate_qr_token(token)
-        front_base_url = get_qr_base_url()
-        if not front_base_url:
-            return Response(
-                json.dumps({'Status':'404','Error':'QR client URL not configured'}),
-                status=404,
-                mimetype='application/json'
-            )
-        separator = "&" if "?" in front_base_url else "?"
-        return Response(
-            json.dumps({'Status': '200', 'redirect': f"{front_base_url}{separator}token={token}"}),
-            status=200,
-            mimetype='application/json'
-        )
-    except ValueError as e:
-        return Response(json.dumps({'Status':'400','Error':str(e)}), status=400, mimetype='application/json')
-    except Exception as e:
-        return Response(json.dumps({'Status':'500','Error':str(e)}), status=500, mimetype='application/json')
-
-
-def resolveSecureQrData(data):
-    try:
-        token = _get_qr_token(data)
+        token = _get_qr_id(data)
         payload = validate_qr_token(token)
-        resFirma = requests.get(get_documentos_crud_url()+'firma_electronica/'+str(payload["firma_id"]))
-        if resFirma.status_code != 200:
-            return Response(json.dumps({'Status':'404','Error':'firma_electronica not found'}), status=404, mimetype='application/json')
-
-        responseGetFirma = json.loads(resFirma.content.decode('utf8').replace("'", '"'))
-        documento = responseGetFirma.get("DocumentoId", {})
-        if str(documento.get("Id", "")) != payload["documento_id"]:
-            return Response(json.dumps({'Status':'403','Error':'QR token/document mismatch'}), status=403, mimetype='application/json')
-
-        enlace = documento.get("Enlace", "")
-        if not enlace:
-            return Response(json.dumps({'Status':'404','Error':'signed document link not available'}), status=404, mimetype='application/json')
-
-        gestor_documento_url = get_gestor_documental_url().rstrip("/") + '/document/' + str(enlace)
-        resDocumento = requests.get(gestor_documento_url)
-        if resDocumento.status_code != 200:
-            return Response(json.dumps({'Status':'404','Error':'document not found in gestor_documental_mid'}), status=404, mimetype='application/json')
-
-        responseDocumento = json.loads(resDocumento.content.decode('utf8').replace("'", '"'))
-        file_content = responseDocumento.get("file:content", {})
-        filename = file_content.get("name") or responseDocumento.get("dc:title") or f"{enlace}.pdf"
-
-        response_payload = {
-            "Status": "200",
-            "res": {
-                "firma_id": payload["firma_id"],
-                "filename": filename,
-                "token": token,
-                "file_path": "/qr/file",
-            }
-        }
-        return Response(json.dumps(response_payload), status=200, mimetype='application/json')
+        metadata_only = data.get("solo_metadatos", False)
+        if not isinstance(metadata_only, bool):
+            raise ValueError("solo_metadatos debe ser booleano")
+        if payload.get("repositorio_documental") == "diplomas":
+            from controllers.verification import resolve_diploma_qr, resolve_diploma_presentation
+            if metadata_only:
+                return resolve_diploma_qr(payload, token)
+            response = resolve_diploma_presentation(data, payload=payload)
+            if response.status_code == 200:
+                result = response.get_json()
+                result["res"].update({
+                    "tipo": "diploma", "repositorio_documental": "diplomas",
+                    "id_verificacion": token,
+                })
+                response.set_data(json.dumps(result))
+            return response
+        if metadata_only:
+            raise ValueError("solo_metadatos solo aplica a diplomas")
+        response = resolveSecureQrFile(data, force_json=True, payload=payload)
+        response.headers["Cache-Control"] = "no-store"
+        if response.status_code == 200:
+            result = response.get_json()
+            result["res"].update({"tipo": "archivo", "firma_id": payload["firma_id"]})
+            response.set_data(json.dumps(result))
+        return response
     except ValueError as e:
-        return Response(json.dumps({'Status':'400','Error':str(e)}), status=400, mimetype='application/json')
-    except Exception as e:
-        return Response(json.dumps({'Status':'500','Error':str(e)}), status=500, mimetype='application/json')
+        return Response(json.dumps({'Status': '400', 'Error': str(e)}), status=400,
+                        mimetype='application/json', headers={'Cache-Control': 'no-store'})
+    except Exception:
+        logging.exception("No fue posible resolver el QR")
+        return Response(json.dumps({'Status': '500', 'Error': 'No fue posible resolver el QR'}),
+                        status=500, mimetype='application/json', headers={'Cache-Control': 'no-store'})
 
 
-def resolveSecureQrFile(data):
+def resolveSecureQrFile(data, force_json=False, *, payload=None):
     try:
-        token = _get_qr_token(data)
-        payload = validate_qr_token(token)
+        token = _get_qr_id(data)
+        if payload is None:
+            payload = validate_qr_token(token)
+        if payload.get("repositorio_documental") == "diplomas":
+            from controllers.verification import resolve_diploma_qr
+            return resolve_diploma_qr(payload, token, include_file=True)
         resFirma = requests.get(get_documentos_crud_url()+'firma_electronica/'+str(payload["firma_id"]))
         if resFirma.status_code != 200:
             return Response(json.dumps({'Status':'404','Error':'firma_electronica not found'}), status=404, mimetype='application/json')
@@ -822,7 +857,7 @@ def resolveSecureQrFile(data):
         content_disposition = f'inline; filename="{filename}"'
 
         best_match = request.accept_mimetypes.best_match([mime_type, "application/json"])
-        if best_match == mime_type:
+        if not force_json and best_match == mime_type:
             return Response(
                 binary_file,
                 status=200,
@@ -833,7 +868,7 @@ def resolveSecureQrFile(data):
         response_payload = {
             "Status": "200",
             "res": {
-                "token": token,
+                "id_verificacion": token,
                 "filename": filename,
                 "mime_type": mime_type,
                 "encoding": "base64",

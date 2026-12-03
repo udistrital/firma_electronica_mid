@@ -80,15 +80,23 @@ def test_build_and_validate_legacy_qr_token():
     },
     clear=True,
 )
-def test_resolve_secure_qr_redirects_to_client(mock_get):
+def test_resolve_secure_qr_returns_document_in_one_call(mock_get):
     reset_secret_cache()
     token = build_qr_token(55, 777)
 
-    response = resolveSecureQr({"token": token})
-
-    payload = json.loads(response.get_data(as_text=True))
+    mock_get.side_effect = [
+        type('Response', (), {'status_code': 200, 'content': json.dumps({'DocumentoId': {'Id': 777, 'Enlace': 'doc'}}).encode()})(),
+        type('Response', (), {'status_code': 200, 'content': json.dumps({'file': 'JVBERi10ZXN0', 'file:content': {'name': 'doc.pdf'}}).encode()})(),
+    ]
+    with Flask('single-qr').test_request_context(headers={'Accept': 'application/pdf'}):
+        response = resolveSecureQr({"id_verificacion": token})
+    payload = response.get_json()
     assert response.status_code == 200
-    assert payload["redirect"] == f"https://cliente.test/verificacion?token={token}"
+    assert payload['res']['tipo'] == 'archivo'
+    assert payload['res']['firma_id'] == '55'
+    assert payload['res']['file'] == 'JVBERi10ZXN0'
+    assert 'redirect' not in payload
+    assert response.headers['Cache-Control'] == 'no-store'
 
 
 @patch("controllers.controllerFirma.requests.get")
@@ -124,7 +132,7 @@ def test_resolve_secure_qr_file_returns_json_when_requested(mock_get):
 
     app = Flask(__name__)
     with app.test_request_context(headers={"Accept": "application/json, text/plain, */*"}):
-        response = resolveSecureQrFile({"token": token})
+        response = resolveSecureQrFile({"id_verificacion": token})
 
     payload = json.loads(response.get_data(as_text=True))
     assert response.status_code == 200
@@ -167,7 +175,7 @@ def test_resolve_secure_qr_file_returns_binary_pdf_when_json_not_requested(mock_
 
     app = Flask(__name__)
     with app.test_request_context(headers={"Accept": "application/pdf"}):
-        response = resolveSecureQrFile({"token": token})
+        response = resolveSecureQrFile({"id_verificacion": token})
 
     assert response.status_code == 200
     assert response.mimetype == "application/pdf"

@@ -79,6 +79,15 @@ class VerifyFirmaResource(Resource):
         body = request.get_json()
         return controllerFirma.postVerify(body)
 
+@ns_v1.route("/verificar_firma")
+class VerificarFirmaResource(Resource):
+    @cross_origin(**api_cors_config)
+    def post(self):
+        """Verifica PDF y antivirus conservando contrato del cliente de verificación."""
+        from controllers.verification import verify_manual
+        return verify_manual(request.get_json(silent=True), controllerFirma.postVerify)
+
+
 @ns_v2.route("/firma_electronica")
 class FirmaElectronicaV2Resource(Resource):
 
@@ -90,6 +99,13 @@ class FirmaElectronicaV2Resource(Resource):
         """
         body = request.get_json()
         return controllerFirma.postFirmaElectronicaV2(body)
+
+
+@ns_v2.route("/firma_electronica/reporte")
+class FirmaElectronicaReporteResource(Resource):
+    def post(self):
+        """Consulta interna de enlaces QR para el reporte de Diplomas."""
+        return controllerFirma.getMetadatosReporteDiplomas(request.get_json(silent=True))
 
 
 @ns_v2.route("/firma_electronica/<string:firma_id>")
@@ -106,38 +122,14 @@ class FirmaElectronicaV2MetadataResource(Resource):
 @ns_v1.route("/qr")
 class SecureQrResource(Resource):
 
-    @ns_v1.expect(model_params["qr_token_model"], validate=True)
+    @ns_v1.expect(model_params["qr_verification_model"], validate=True)
     @cross_origin(**api_cors_config)
     def post(self):
         """
-            Redirige al cliente de verificación a partir de un token QR firmado
+            Resuelve el QR y entrega presentación de diploma o archivo en una sola consulta
         """
         body = request.get_json()
         return controllerFirma.resolveSecureQr(body)
-
-@ns_v1.route("/qr/resolve")
-class SecureQrResolveResource(Resource):
-
-    @ns_v1.expect(model_params["qr_token_model"], validate=True)
-    @cross_origin(**api_cors_config)
-    def post(self):
-        """
-            Resuelve un token QR validado y retorna datos del documento para el cliente
-        """
-        body = request.get_json()
-        return controllerFirma.resolveSecureQrData(body)
-
-@ns_v1.route("/qr/file")
-class SecureQrFileResource(Resource):
-
-    @ns_v1.expect(model_params["qr_token_model"], validate=True)
-    @cross_origin(**api_cors_config)
-    def post(self):
-        """
-            Retorna el archivo del documento validado a partir del token QR
-        """
-        body = request.get_json()
-        return controllerFirma.resolveSecureQrFile(body)
 
 @ns_v1.route("/firma_multiple")
 class FirmaMultipleResource(Resource):

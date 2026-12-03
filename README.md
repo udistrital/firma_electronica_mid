@@ -55,3 +55,12 @@ docker compose up -d --build
 `GET /api/v2/firma_electronica/{firma_id}` consulta la metadata por PK `firma_id`. La SK se genera como `repositorio_documental#{repositorio_documental}#documento_id#{documento_id}`. No existe endpoint `PUT/PATCH/DELETE` para esta tabla.
 
 Si se ejecuta el MID directamente en la máquina, `AWS_ENDPOINT_URL` debe ser `http://localhost:4566`.
+
+
+### Recuperación de diplomas para verificación
+
+Firma requiere `DIPLOMAS_MID_URL` (URL del backend `diplomas_mid`, con o sin `/v1`). No requiere `DIPLOMAS_S3_BUCKET` ni permisos S3 para verificar diplomas. Conserva su configuración DynamoDB para consultar firmas.
+
+Firma envía el token QR por cuerpo JSON a `POST /v1/diplomas/verificacion/archivo`. Diplomas valida ese token mediante `POST /api/v1/qr/resolve` de Firma, usando su `FIRMA_ELECTRONICA_MID_URL` existente (base terminada en `/api`). Esta resolución consulta metadatos y no recupera archivos, por lo que no genera recursión. Luego Diplomas busca exclusivamente el prefijo S3 del UUID autorizado, exige un único PDF y comprueba SHA-256 contra los metadatos. Firma comprueba además la firma RSA antes de entregar el archivo al cliente.
+
+El token QR autoriza únicamente el documento al que pertenece. No se envían credenciales AWS ni se introduce un secreto compartido entre servicios. Ambos servicios deben poder comunicarse; no registrar cuerpos con tokens en logs. Desplegar Firma y Diplomas de forma coordinada con `DIPLOMAS_MID_URL` configurada; habilitar el flujo delegado únicamente cuando ambos contratos estén disponibles. Firma debe atender peticiones concurrentes: mientras `/qr/file` espera a Diplomas, `/qr/resolve` debe poder validar el QR de retorno. Sin esa URL, recuperar archivos falla de forma cerrada con 503.

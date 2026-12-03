@@ -43,50 +43,66 @@ paths:
             $ref: '#/definitions/upload_resquest'
       tags:
       - v1
-  /qr/file:
-    post:
-      responses:
-        '200':
-          description: Success
-      summary: Retorna el archivo del documento validado a partir del token QR
-      operationId: post_secure_qr_file_resource
-      parameters:
-      - name: payload
-        required: true
-        in: body
-        schema:
-          $ref: '#/definitions/qr_token_request'
-      tags:
-      - v1
-  /qr/resolve:
-    post:
-      responses:
-        '200':
-          description: Success
-      summary: Resuelve un token QR validado y retorna datos del documento para el
-        cliente
-      operationId: post_secure_qr_resolve_resource
-      parameters:
-      - name: payload
-        required: true
-        in: body
-        schema:
-          $ref: '#/definitions/qr_token_request'
-      tags:
-      - v1
   /qr:
     post:
       responses:
         '200':
-          description: Success
-      summary: Redirige al cliente de verificación a partir de un token QR firmado
+          description: Resultado según tipo; callback interno retorna metadatos autorizados.
+          schema:
+            $ref: '#/definitions/QrResponse'
+        '400':
+          description: Identificador ausente o inválido.
+          schema:
+            $ref: '#/definitions/DiplomaPresentationError'
+        '403':
+          description: QR no autorizado o metadatos inconsistentes.
+          schema:
+            $ref: '#/definitions/DiplomaPresentationError'
+        '404':
+          description: Firma o PDF original no encontrado.
+          schema:
+            $ref: '#/definitions/DiplomaPresentationError'
+        '409':
+          description: Archivo ambiguo, alterado o sin datos requeridos.
+          schema:
+            $ref: '#/definitions/DiplomaPresentationError'
+        '502':
+          description: Fallo de dependencias o al generar la presentación.
+          schema:
+            $ref: '#/definitions/DiplomaPresentationError'
+        '503':
+          description: Servicio de Diplomas sin configuración válida.
+          schema:
+            $ref: '#/definitions/DiplomaPresentationError'
+        '504':
+          description: Tiempo de consulta agotado.
+          schema:
+            $ref: '#/definitions/DiplomaPresentationError'
+      summary: Resuelve QR y entrega presentación de diploma o archivo
       operationId: post_secure_qr_resource
       parameters:
       - name: payload
         required: true
         in: body
         schema:
-          $ref: '#/definitions/qr_token_request'
+          $ref: '#/definitions/qr_verification_request'
+      tags:
+      - v1
+      description: Una sola consulta. tipo=diploma retorna presentación pixelada verificada;
+        tipo=archivo retorna contenido base64. solo_metadatos=true se reserva al callback
+        de Diplomas y no descarga ni renderiza el PDF.
+      security: []
+      consumes:
+      - application/json
+      produces:
+      - application/json
+  /verificar_firma:
+    post:
+      responses:
+        '200':
+          description: Success
+      summary: Verifica PDF y antivirus conservando contrato del cliente de verificación
+      operationId: post_verificar_firma_resource
       tags:
       - v1
   /verify:
@@ -134,9 +150,8 @@ definitions:
         items:
           $ref: '#/definitions/firmantes_info'
       representantes:
-        type: array
-        items:
-          $ref: '#/definitions/representantes_info'
+        type: object
+        description: Acepta lista de representantes o objeto vacio {} para compatibilidad
       descripcion:
         type: string
       etapa_firma:
@@ -154,41 +169,175 @@ definitions:
         type: string
     type: object
   firmantes_info:
+    required:
+    - nombre
     properties:
       nombre:
         type: string
       cargo:
         type: string
-      tipoId:
-        type: string
-      identificacion:
-        type: string
-    type: object
-  representantes_info:
-    properties:
-      nombre:
-        type: string
-      cargo:
+      oficina:
         type: string
       tipoId:
         type: string
       identificacion:
         type: string
+      orden_campos:
+        type: array
+        description: 'Orden opcional de impresion. Valores sugeridos: nombre, documento,
+          cargo, oficina, tipoId, identificacion'
+        items:
+          type: string
     type: object
   firma_request:
     properties:
       firma:
         type: string
       fileUp:
+        type: object
         description: Acepta string, lista u objeto para compatibilidad con consumidores
       urlFileUp:
+        type: object
         description: Acepta string, lista u objeto para compatibilidad con consumidores
     type: object
-  qr_token_request:
+  qr_verification_request:
+    required:
+    - id_verificacion
     properties:
-      token:
+      id_verificacion:
+        type: string
+        description: Identificador cifrado del QR; no es un Bearer de autenticación
+      solo_metadatos:
+        type: boolean
+        default: false
+        description: 'Callback interno de Diplomas: solo metadatos autorizados; evita
+          recursión.'
+    type: object
+  upload_v2_request:
+    properties:
+      IdTipoDocumento:
+        type: integer
+      documento_id:
+        type: integer
+        description: Id del documento digital del cliente. Requerido para repositorio_documental
+          diplomas
+      repositorio_documental:
+        type: string
+        description: 'Repositorio documental lógico. Valores soportados: nuxeo, diplomas'
+      nombre:
+        type: string
+      metadatos:
+        $ref: '#/definitions/documentos_crud_metadata'
+      firmantes:
+        type: array
+        items:
+          $ref: '#/definitions/firmantes_info'
+      representantes:
+        type: object
+        description: Acepta lista de representantes o objeto vacio {} para compatibilidad
+      descripcion:
+        type: string
+      file:
         type: string
     type: object
+  DiplomaPresentationResponse:
+    type: object
+    required:
+    - Status
+    - res
+    properties:
+      Status:
+        type: string
+        enum:
+        - '200'
+      res:
+        type: object
+        required:
+        - verificado
+        - nombre_estudiante
+        - titulo_otorgado
+        - firma_id
+        - imagen_pixelada
+        properties:
+          verificado:
+            type: boolean
+            description: True solo después de validar QR, hash y firma RSA.
+          nombre_estudiante:
+            type: string
+          titulo_otorgado:
+            type: string
+          firma_id:
+            type: string
+          imagen_pixelada:
+            type: string
+            format: byte
+            description: PNG pixelado en base64; no contiene PDF original.
+  DiplomaPresentationError:
+    type: object
+    required:
+    - Status
+    - Error
+    properties:
+      Status:
+        type: string
+      Error:
+        type: string
+  QrResponse:
+    type: object
+    required:
+    - Status
+    - res
+    properties:
+      Status:
+        type: string
+        example: '200'
+      res:
+        type: object
+        description: 'Diploma: tipo, firma_id, id_verificacion, repositorio_documental,
+          verificado, nombre_estudiante, titulo_otorgado, imagen_pixelada. Archivo:
+          tipo, firma_id, id_verificacion, file, filename, mime_type, encoding, content_disposition.
+          Callback: firma_id, id_verificacion, uuid_documento, documento_id, hash_sha256,
+          repositorio_documental.'
+        properties:
+          tipo:
+            type: string
+            enum:
+            - diploma
+            - archivo
+          firma_id:
+            type: string
+          id_verificacion:
+            type: string
+          repositorio_documental:
+            type: string
+          verificado:
+            type: boolean
+          nombre_estudiante:
+            type: string
+          titulo_otorgado:
+            type: string
+          imagen_pixelada:
+            type: string
+            description: PNG base64 pixelado
+          file:
+            type: string
+            description: Archivo base64; solo documentos ajenos a Diplomas
+          filename:
+            type: string
+          mime_type:
+            type: string
+          encoding:
+            type: string
+            enum:
+            - base64
+          content_disposition:
+            type: string
+          uuid_documento:
+            type: string
+          documento_id:
+            type: string
+          hash_sha256:
+            type: string
 responses:
   ParseError:
     description: When a mask can't be parsed

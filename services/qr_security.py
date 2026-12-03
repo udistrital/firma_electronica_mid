@@ -83,7 +83,8 @@ def build_qr_url(firma_id: Any, documento_id: Any, extra_payload: dict[str, Any]
 
     url_parts = urlsplit(base_url)
     query_params = dict(parse_qsl(url_parts.query, keep_blank_values=True))
-    query_params["token"] = token
+    query_params.pop("token", None)
+    query_params["id_verificacion"] = token
     return urlunsplit((
         url_parts.scheme,
         url_parts.netloc,

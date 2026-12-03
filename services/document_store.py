@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import json
 from datetime import datetime, timezone
 
 import boto3
@@ -43,9 +44,13 @@ def calculate_base64_sha256(base64_pdf):
 
 def put_firma_metadata(item):
     table_name = get_diplomas_dynamodb_firma_table()
+    if item["firma_id"] != item["uuid_documento"]:
+        raise ValueError("firma_id must match uuid_documento for diplomas metadata")
     repositorio_documental = item["repositorio_documental"]
     sk = build_document_sk(repositorio_documental, item["documento_id"])
     dynamodb_item = {
+        "PK": {"S": str(item["uuid_documento"])},
+        "SK": {"S": sk},
         "firma_id": {"S": item["firma_id"]},
         "sk": {"S": sk},
         "repositorio_documental": {"S": repositorio_documental},
@@ -60,12 +65,18 @@ def put_firma_metadata(item):
         "hash_sha256": {"S": item.get("hash_sha256", "")},
         "qr_url_segura": {"S": item.get("qr_url_segura") or ""},
     }
+    for field in ('nombre_estudiante', 'titulo_otorgado'):
+        value = item.get(field)
+        if isinstance(value, str) and value.strip():
+            dynamodb_item[field] = {"S": value.strip()}
+    if item.get("pdfa"):
+        dynamodb_item["pdfa"] = {"S": json.dumps(item["pdfa"])}
 
     try:
         _aws_client("dynamodb").put_item(
             TableName=table_name,
             Item=dynamodb_item,
-            ConditionExpression="attribute_not_exists(firma_id) AND attribute_not_exists(sk)",
+            ConditionExpression="attribute_not_exists(PK) AND attribute_not_exists(SK)",
         )
     except ClientError as exc:
         if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
@@ -104,19 +115,19 @@ def get_firma_metadata(firma_id, sk=None):
         response = _aws_client("dynamodb").get_item(
             TableName=table_name,
             Key={
-                "firma_id": {"S": str(firma_id)},
-                "sk": {"S": str(sk)},
+                "PK": {"S": str(firma_id)},
+                "SK": {"S": str(sk)},
             },
             ConsistentRead=True,
         )
         item = response.get("Item")
         if not item:
             return None
-        return {key: _from_dynamodb_value(value) for key, value in item.items()}
+        return {key: _from_dynamodb_value(value) for key, value in item.items() if key not in ("PK", "SK")}
 
     response = _aws_client("dynamodb").query(
         TableName=table_name,
-        KeyConditionExpression="firma_id = :firma_id",
+        KeyConditionExpression="PK = :firma_id",
         ExpressionAttributeValues={":firma_id": {"S": str(firma_id)}},
         ConsistentRead=True,
         Limit=1,
@@ -124,8 +135,57 @@ def get_firma_metadata(firma_id, sk=None):
     items = response.get("Items", [])
     if not items:
         return None
-    return {key: _from_dynamodb_value(value) for key, value in items[0].items()}
+    return {key: _from_dynamodb_value(value) for key, value in items[0].items() if key not in ("PK", "SK")}
 
 
 def utc_now_iso():
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def get_firmas_metadata_por_uuid(document_uuids):
+    """Consulta interna por lotes; retorna el enlace QR original sin crear tokens."""
+    from uuid import UUID
+
+    if not isinstance(document_uuids, list) or not document_uuids or len(document_uuids) > 100:
+        raise ValueError("se requieren entre 1 y 100 UUID de documento")
+    try:
+        wanted = list(dict.fromkeys(str(UUID(value)) for value in document_uuids))
+    except (ValueError, TypeError, AttributeError):
+        raise ValueError("UUID de documento inválido") from None
+    fields = ("firma_id", "documento_id", "uuid_documento", "repositorio_documental",
+              "qr_url_segura", "codigo_autenticidad", "hash_sha256", "activo")
+    names = {f"#f{i}": field for i, field in enumerate(fields)}
+    aliases = {field: alias for alias, field in names.items()}
+    table_name = get_diplomas_dynamodb_firma_table()
+    client = _aws_client("dynamodb")
+    found = {}
+    for identifier in wanted:
+        params = {
+            "TableName": table_name,
+            "KeyConditionExpression": "PK = :uuid_documento",
+            "ExpressionAttributeNames": names,
+            "ExpressionAttributeValues": {
+                ":uuid_documento": {"S": identifier},
+                ":repo": {"S": "diplomas"},
+                ":activo": {"BOOL": True},
+            },
+            "FilterExpression": (f"{aliases['repositorio_documental']} = :repo AND "
+                                 f"{aliases['activo']} = :activo"),
+            "ProjectionExpression": ", ".join(names),
+            "ConsistentRead": True,
+        }
+        while True:
+            page = client.query(**params)
+            for raw in page.get("Items", []):
+                item = {key: _from_dynamodb_value(value) for key, value in raw.items() if key in fields}
+                if item.get("uuid_documento") != identifier or item.get("repositorio_documental") != "diplomas" or item.get("activo") is not True:
+                    continue
+                if identifier in found:
+                    raise ValueError("múltiples firmas activas para un UUID de documento")
+                item["documento_id"] = int(item["documento_id"])
+                found[identifier] = item
+            key = page.get("LastEvaluatedKey")
+            if not key:
+                break
+            params["ExclusiveStartKey"] = key
+    return [found[value] for value in wanted if value in found]
